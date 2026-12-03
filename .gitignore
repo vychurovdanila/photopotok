@@ -21,3 +21,9 @@ venv/
 .idea/
 .vscode/
 *.log
+
+# --- Frontend (Vite/React) ---
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+

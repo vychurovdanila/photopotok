@@ -22,6 +22,8 @@
 - **T006g** — Модерация фото/профилей | Cline | `todo` | T006e | Модерация по чеклисту; актуальный календарь обязателен для `approved`.
 - **T006i** — Портфолио фотографа | Cline | `todo` | T003 | 3–5 работ, обязательные поля/фото, приватность соблюдена.
 
+- **T007** — Фронтенд-каркас + auth UI (login/register/dashboard) | Cline | `done` | T005a | Vite + React 18 + TS + Tailwind + React Router + axios; `src/lib/api.ts` (Bearer из localStorage `photopotok_token`, interceptor), `/login`, `/register` (роли, модерация), `/dashboard` (защищённый). Backend не тронут.
+
 ## Phase 2 (backlog)
 
 - **T009a** — TG-бот (привязка + уведомления + кнопки) | Cline | `backlog` | MVP email-уведомления | Привязка аккаунта, уведомления, кнопки «подтвердить/отклонить»; логика ядра не дублируется.

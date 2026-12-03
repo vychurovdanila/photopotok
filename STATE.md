@@ -20,13 +20,16 @@
 - **Email-уведомления заявок (T005g)** — `app/services/email.py`: `send_email` (stdlib `smtplib`, TLS по `SMTP_TLS`) + шаблоны created/confirmed/rejected/cancelled; вызовы через FastAPI `BackgroundTasks` в `/bookings` (не блокируют ответ). Без `SMTP_HOST` — dev-режим: `[DEV EMAIL] to=... subject=...` в лог; ошибки SMTP логируются и не ломают создание/смену статуса заявки. Настройки `SMTP_*` в `config.py`/`.env.example`.
 - **Заявки и резервирование (`/bookings`, `routers/bookings.py`)** — модель `Booking` (status pending/confirmed/rejected/cancelled, unique photographer+target+date); создание заявки только фотографом к approved venue/specialist, атомарно резервирует слот (`AvailabilitySlot.booking_id`); confirm/reject — только target, cancel — только фотограф; reject/cancel освобождают слот; дубли и занятость -> 409; `GET /bookings/my` и `/incoming`.
 
+- **Фронтенд-каркас + auth UI (T007)** — `frontend/` (Vite + React 18 + TS + Tailwind 3 + React Router v6 + axios): `src/lib/api.ts` (baseURL `VITE_API_URL` || `http://localhost:8000`, токен в localStorage `photopotok_token`, axios-interceptor `Authorization: Bearer`), страницы `/login` (редирект на `/dashboard`), `/register` (роли photographer/specialist/venue; фотограф -> login с сообщением, остальные -> «заявка на модерации»), `/dashboard` (защищённый, профиль + Logout). Backend не тронут. `node_modules`/`dist`/`.env` в `.gitignore`.
+
 ## Блокеры
 
 - Нет.
 
 ## Следующий шаг
 
-1. **Фронтенд (React):** календари площадки/специалиста (T005b/T005c), поиск окон, заявки и виджет погоды.
+1. **Фронтенд (React):** экран контактов фотографа и календарь площадки/специалиста (T005b/T005c).
+2. **Фронтенд (React):** поиск свободных окон, заявки и виджет погоды.
 3. Техдолг: T004a (rate limiting на login/register), T004b (JWT iat/revocation).
 
 ## Принятые решения
