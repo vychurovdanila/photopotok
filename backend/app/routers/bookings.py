@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -38,6 +38,7 @@ from app.models import (
 )
 from app.schemas import BookingCreate, BookingOut
 from app.security import get_current_user
+from app.services import email as email_service
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
 
@@ -74,6 +75,7 @@ def _release_slot(db: Session, target_id: int, slot_date: date) -> None:
 @router.post("", response_model=BookingOut, status_code=status.HTTP_201_CREATED)
 def create_booking(
     payload: BookingCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Booking:
@@ -161,12 +163,18 @@ def create_booking(
         )
 
     db.refresh(booking)
+
+    # Уведомление target'у — в фоновой задаче, чтобы не блокировать ответ.
+    background_tasks.add_task(
+        email_service.booking_created, target.email, current_user.email, booking.date
+    )
     return booking
 
 
 @router.patch("/{booking_id}/confirm", response_model=BookingOut)
 def confirm_booking(
     booking_id: int,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Booking:
@@ -191,12 +199,23 @@ def confirm_booking(
     booking.status = BookingStatus.confirmed
     db.commit()
     db.refresh(booking)
+
+    # Уведомление фотографу о подтверждении (в фоне).
+    photographer = db.get(User, booking.photographer_id)
+    if photographer is not None:
+        background_tasks.add_task(
+            email_service.booking_confirmed,
+            photographer.email,
+            current_user.email,
+            booking.date,
+        )
     return booking
 
 
 @router.patch("/{booking_id}/reject", response_model=BookingOut)
 def reject_booking(
     booking_id: int,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Booking:
@@ -219,12 +238,23 @@ def reject_booking(
     _release_slot(db, booking.target_id, booking.date)
     db.commit()
     db.refresh(booking)
+
+    # Уведомление фотографу об отклонении (в фоне).
+    photographer = db.get(User, booking.photographer_id)
+    if photographer is not None:
+        background_tasks.add_task(
+            email_service.booking_rejected,
+            photographer.email,
+            current_user.email,
+            booking.date,
+        )
     return booking
 
 
 @router.patch("/{booking_id}/cancel", response_model=BookingOut)
 def cancel_booking(
     booking_id: int,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Booking:
@@ -247,6 +277,16 @@ def cancel_booking(
     _release_slot(db, booking.target_id, booking.date)
     db.commit()
     db.refresh(booking)
+
+    # Уведомление target'у об отмене (в фоне).
+    target = db.get(User, booking.target_id)
+    if target is not None:
+        background_tasks.add_task(
+            email_service.booking_cancelled,
+            target.email,
+            current_user.email,
+            booking.date,
+        )
     return booking
 
 

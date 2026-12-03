@@ -38,6 +38,15 @@ class Settings(BaseSettings):
     # --- Окружение ---
     ENVIRONMENT: str = Field(default="dev")
 
+    # --- Email (SMTP) ---
+    # Если SMTP_HOST не задан — email отключены ("dev mode": логирование в консоль).
+    SMTP_HOST: str | None = Field(default=None)
+    SMTP_PORT: int = Field(default=587)
+    SMTP_USER: str | None = Field(default=None)
+    SMTP_PASSWORD: str | None = Field(default=None)
+    SMTP_FROM: str = Field(default="noreply@photopotok.local")
+    SMTP_TLS: bool = Field(default=True)
+
     @field_validator("JWT_SECRET")
     @classmethod
     def _secret_must_be_set(cls, value: str) -> str:

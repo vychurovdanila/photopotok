@@ -16,7 +16,8 @@
 - **Модель занятости + CRUD слотов (`/availability`)** — модель `AvailabilitySlot` (date, status free/busy, note, unique owner+date), upsert/me/delete для владельца (venue/specialist), публичный просмотр занятости другого (только date+status, без note), note только владельцу, pending/rejected невидимы (404).
 - **Timing-атака на login закрыта** — `DUMMY_HASH` (bcrypt) выравнивает время ответа при несуществующем email; сообщение 401 одинаково для «нет юзера» и «неверный пароль».
 - **Поиск свободных окон** — `GET /availability/search?date=` (`routers/availability.py`): свободны approved venue/specialist без слота на дату или со слотом `free` без брони; `busy`/зарезервированные исключены; ответ только `target_id` + `date`.
-- **Заявки и резервирование (`/bookings`, `routers/bookings.py`)** — модель `Booking` (status pending/confirmed/rejected/cancelled, unique photographer+target+date); создание заявки только фотографом к approved venue/specialist, атомарно резервирует слот (`AvailabilitySlot.booking_id`); confirm/reject — только target, cancel — только фотограф; reject/cancel освобождают слот; дубли и занятость -> 409; `GET /bookings/my` и `/incoming`. Email-уведомления вне задачи (только статусы в БД).
+- **Email-уведомления заявок (T005g)** — `app/services/email.py`: `send_email` (stdlib `smtplib`, TLS по `SMTP_TLS`) + шаблоны created/confirmed/rejected/cancelled; вызовы через FastAPI `BackgroundTasks` в `/bookings` (не блокируют ответ). Без `SMTP_HOST` — dev-режим: `[DEV EMAIL] to=... subject=...` в лог; ошибки SMTP логируются и не ломают создание/смену статуса заявки. Настройки `SMTP_*` в `config.py`/`.env.example`.
+- **Заявки и резервирование (`/bookings`, `routers/bookings.py`)** — модель `Booking` (status pending/confirmed/rejected/cancelled, unique photographer+target+date); создание заявки только фотографом к approved venue/specialist, атомарно резервирует слот (`AvailabilitySlot.booking_id`); confirm/reject — только target, cancel — только фотограф; reject/cancel освобождают слот; дубли и занятость -> 409; `GET /bookings/my` и `/incoming`.
 
 ## Блокеры
 
@@ -25,8 +26,8 @@
 ## Следующий шаг
 
 1. **Виджет погоды (T005f)** — 10 дней, кэш, пометка «прогноз/климат» (владелец: Cline).
-2. **Email-уведомления по заявкам (T005g)** — письма по жизненному циклу заявки (создана/подтверждена/отклонена/напоминание).
-3. Техдолг: T004a (rate limiting на login/register), T004b (JWT iat/revocation); календари площадки/специалиста (T005b/T005c) — фронтенд.
+2. **Фронтенд (React):** календари площадки/специалиста (T005b/T005c), поиск окон и заявки.
+3. Техдолг: T004a (rate limiting на login/register), T004b (JWT iat/revocation).
 
 ## Принятые решения
 
