@@ -131,13 +131,14 @@ def upsert_slot(
         slot = AvailabilitySlot(
             owner_id=current_user.id,
             date=payload.date,
-            status=payload.status,
+            status=AvailabilityStatus.free,
             note=payload.note,
         )
         db.add(slot)
         response.status_code = status.HTTP_201_CREATED
     else:
-        slot.status = payload.status
+        # Слоты создаются и обновляются только как "free" (статус задаёт бэкенд).
+        slot.status = AvailabilityStatus.free
         slot.note = payload.note
         response.status_code = status.HTTP_200_OK
 
@@ -211,6 +212,8 @@ def search_free_slots(
     у которого на эту дату НЕТ слота вовсе ИЛИ есть слот со status="free" и без
     зарезервированной заявки (booking_id IS NULL). Занятые (status="busy") или уже
     зарезервированные (booking_id IS NOT NULL) цели исключаются.
+
+    Для каждой цели отдаём role и name (name — часть email до @).
     """
     occupied_owner_ids = select(AvailabilitySlot.owner_id).where(
         AvailabilitySlot.date == booking_date,
@@ -219,7 +222,7 @@ def search_free_slots(
     )
 
     stmt = (
-        select(User.id)
+        select(User)
         .where(
             User.role.in_(_PUBLIC_ROLES),
             User.status == UserStatus.approved,
@@ -228,8 +231,13 @@ def search_free_slots(
         .order_by(User.id.asc())
     )
     return [
-        FreeSlotOut(target_id=owner_id, date=booking_date)
-        for owner_id in db.scalars(stmt).all()
+        FreeSlotOut(
+            target_id=user.id,
+            date=booking_date,
+            role=user.role.value,
+            name=user.email.split("@", 1)[0],
+        )
+        for user in db.scalars(stmt).all()
     ]
 
 

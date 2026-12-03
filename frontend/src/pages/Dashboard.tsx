@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import Availability from "../components/Availability";
 import Contacts from "../components/Contacts";
 import Search from "../components/Search";
 import {
@@ -44,9 +45,13 @@ export default function Dashboard() {
     };
   }, []);
 
+  // Контакты грузим только для фотографа (у остальных ролей приватной базы нет).
   useEffect(() => {
-    loadContacts();
-  }, [loadContacts]);
+    if (user?.role === "photographer") loadContacts();
+  }, [user, loadContacts]);
+
+  const isPhotographer = user?.role === "photographer";
+  const isCalendarOwner = user?.role === "specialist" || user?.role === "venue";
 
   function onLogout() {
     clearToken();
@@ -86,10 +91,24 @@ export default function Dashboard() {
           </p>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <Contacts contacts={contacts} onChanged={loadContacts} />
-          <Search />
-        </div>
+        {isPhotographer && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Contacts contacts={contacts} onChanged={loadContacts} />
+            <Search />
+          </div>
+        )}
+
+        {isCalendarOwner && (
+          <div className="grid grid-cols-1 gap-6">
+            <Availability />
+          </div>
+        )}
+
+        {user && !isPhotographer && !isCalendarOwner && (
+          <p className="text-sm text-gray-500">
+            Для вашей роли интерфейс в разработке
+          </p>
+        )}
       </main>
     </div>
   );

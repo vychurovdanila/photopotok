@@ -88,6 +88,8 @@ def login(payload: UserLogin, db: Session = Depends(get_db)) -> TokenOut:
     против DUMMY_HASH, чтобы время ответа не отличалось от случая неверного пароля.
     Сообщение об ошибке одинаково для обоих случаев.
     """
+    print(f"DEBUG LOGIN: email={payload.email}, password={payload.password}")
+
     user = db.scalar(select(User).where(User.email == payload.email))
     if user is None:
         # Выравнивание времени: холостая проверка bcrypt при отсутствии юзера.

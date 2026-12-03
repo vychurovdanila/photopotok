@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     SMTP_FROM: str = Field(default="noreply@photopotok.local")
     SMTP_TLS: bool = Field(default=True)
 
+    # --- Admin bootstrap (используется scripts/create_admin.py) ---
+    # Опциональны: в проде могут задаваться иначе (например, через CLI/секреты).
+    ADMIN_EMAIL: str | None = Field(default=None)
+    ADMIN_PASSWORD: str | None = Field(default=None)
+
     @field_validator("JWT_SECRET")
     @classmethod
     def _secret_must_be_set(cls, value: str) -> str:

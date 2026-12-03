@@ -131,6 +131,8 @@ export async function deleteContact(id: number): Promise<void> {
 export interface FreeSlot {
   target_id: number;
   date: string;
+  role: "venue" | "specialist";
+  name: string;
 }
 
 export interface Booking {
@@ -152,6 +154,44 @@ export async function searchAvailability(date: string): Promise<FreeSlot[]> {
 export async function createBooking(target_id: number, date: string): Promise<Booking> {
   const { data } = await api.post<Booking>("/bookings", { target_id, date });
   return data;
+}
+
+// ---------------------------------------------------------------------------
+// Календарь занятости (слоты) владельца: venue / specialist
+// ---------------------------------------------------------------------------
+
+export type SlotStatus = "free" | "busy";
+
+export interface Slot {
+  id: number;
+  date: string;
+  status: SlotStatus;
+  note?: string | null;
+  updated_at: string;
+}
+
+export interface SlotUpsert {
+  date: string;
+  note?: string | null;
+}
+
+/** Свои слоты за период (владельца из токена): GET /availability/slots/me. */
+export async function getMySlots(from_date: string, to_date: string): Promise<Slot[]> {
+  const { data } = await api.get<Slot[]>("/availability/slots/me", {
+    params: { from_date, to_date },
+  });
+  return data;
+}
+
+/** Создаёт или обновляет слот на дату (upsert): POST /availability/slots. */
+export async function upsertSlot(payload: SlotUpsert): Promise<Slot> {
+  const { data } = await api.post<Slot>("/availability/slots", payload);
+  return data;
+}
+
+/** Удаляет слот на дату: DELETE /availability/slots/{date}. */
+export async function deleteSlot(date: string): Promise<void> {
+  await api.delete(`/availability/slots/${date}`);
 }
 
 /** Человекочитаемое сообщение об ошибке из ответа axios. */

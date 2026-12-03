@@ -189,13 +189,13 @@ class SlotUpsert(BaseModel):
     """Тело POST /availability/slots — создать или обновить слот на дату.
 
     owner_id НЕ принимается: он берётся из токена (current_user.id).
-    extra="forbid" -> лишние поля (в т.ч. owner_id) дают 422.
+    status тоже не принимается: слот всегда создаётся/обновляется как "free".
+    extra="forbid" -> лишние поля (в т.ч. owner_id и status) дают 422.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     date: date
-    status: Literal["free", "busy"]
     note: str | None = Field(default=None, max_length=500)
 
 
@@ -249,12 +249,18 @@ class SlotsRangeQuery(BaseModel):
 
 
 class FreeSlotOut(BaseModel):
-    """Свободная цель на дату: только target_id + date (без лишних полей)."""
+    """Свободная цель на дату: target_id + date + роль и имя владельца.
+
+    role — "venue" или "specialist", name — отображаемое имя (часть email до @,
+    т.к. отдельного поля name у User нет).
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     target_id: int
     date: date
+    role: str
+    name: str
 
 
 class BookingCreate(BaseModel):

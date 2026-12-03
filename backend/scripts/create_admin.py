@@ -24,6 +24,7 @@ if str(BASE_DIR) not in sys.path:
 
 from sqlalchemy import select  # noqa: E402
 
+from app.config import settings  # noqa: E402
 from app.db import Base, SessionLocal, engine  # noqa: E402
 from app.models import User, UserRole, UserStatus  # noqa: E402
 from app.security import hash_password  # noqa: E402
@@ -40,8 +41,8 @@ def _fail(message: str) -> None:
 def main() -> None:
     """Создаёт админа по ADMIN_EMAIL/ADMIN_PASSWORD, если его ещё нет."""
     # Настройки читаются лениво: импорт app.db уже требует валидный JWT_SECRET.
-    email = (os.getenv("ADMIN_EMAIL") or "").strip().lower()
-    password = os.getenv("ADMIN_PASSWORD") or ""
+    email = (settings.ADMIN_EMAIL or "").strip().lower()
+    password = settings.ADMIN_PASSWORD or ""
 
     if not email:
         _fail("не задана переменная ADMIN_EMAIL (см. .env.example)")
