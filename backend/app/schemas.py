@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models import AvailabilityStatus, ContactType, UserRole, UserStatus
+from app.models import AvailabilityStatus, BookingStatus, ContactType, UserRole, UserStatus
 
 # Простая проверка email без внешней зависимости (email-validator не входит в стек).
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -241,3 +241,42 @@ class SlotsRangeQuery(BaseModel):
         if (self.to_date - self.from_date).days > 90:
             raise ValueError("Диапазон не может превышать 90 дней")
         return self
+
+
+# ---------------------------------------------------------------------------
+# Поиск свободных окон и заявки (bookings)
+# ---------------------------------------------------------------------------
+
+
+class FreeSlotOut(BaseModel):
+    """Свободная цель на дату: только target_id + date (без лишних полей)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: int
+    date: date
+
+
+class BookingCreate(BaseModel):
+    """Тело POST /bookings — заявка фотографа на дату к площадке/специалисту.
+
+    photographer_id НЕ принимается: он берётся из токена (current_user.id).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_id: int
+    date: date
+
+
+class BookingOut(BaseModel):
+    """Представление заявки."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    photographer_id: int
+    target_id: int
+    date: date
+    status: BookingStatus
+    created_at: datetime

@@ -23,8 +23,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.models import AvailabilitySlot, User, UserRole, UserStatus
-from app.schemas import SlotOwnerOut, SlotPublicOut, SlotUpsert, SlotsRangeQuery
+from app.models import AvailabilitySlot, AvailabilityStatus, User, UserRole, UserStatus
+from app.schemas import (
+    FreeSlotOut,
+    SlotOwnerOut,
+    SlotPublicOut,
+    SlotUpsert,
+    SlotsRangeQuery,
+)
 from app.security import get_current_user
 
 router = APIRouter(
@@ -155,6 +161,39 @@ def delete_slot(
     db.delete(slot)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/search", response_model=list[FreeSlotOut])
+def search_free_slots(
+    booking_date: date = Query(..., alias="date", description="Дата поиска (YYYY-MM-DD)."),
+    db: Session = Depends(get_db),
+) -> list[FreeSlotOut]:
+    """Поиск свободных площадок/специалистов на дату.
+
+    Свободным считается утверждённый (approved) пользователь роли venue/specialist,
+    у которого на эту дату НЕТ слота вовсе ИЛИ есть слот со status="free" и без
+    зарезервированной заявки (booking_id IS NULL). Занятые (status="busy") или уже
+    зарезервированные (booking_id IS NOT NULL) цели исключаются.
+    """
+    occupied_owner_ids = select(AvailabilitySlot.owner_id).where(
+        AvailabilitySlot.date == booking_date,
+        (AvailabilitySlot.status == AvailabilityStatus.busy)
+        | (AvailabilitySlot.booking_id.is_not(None)),
+    )
+
+    stmt = (
+        select(User.id)
+        .where(
+            User.role.in_(_PUBLIC_ROLES),
+            User.status == UserStatus.approved,
+            User.id.not_in(occupied_owner_ids),
+        )
+        .order_by(User.id.asc())
+    )
+    return [
+        FreeSlotOut(target_id=owner_id, date=booking_date)
+        for owner_id in db.scalars(stmt).all()
+    ]
 
 
 @router.get("/users/{user_id}", response_model=list[SlotPublicOut])

@@ -46,6 +46,20 @@ class ContactType(str, enum.Enum):
     venue = "venue"
 
 
+class BookingStatus(str, enum.Enum):
+    """Жизненный цикл заявки фотографа на дату.
+
+    pending -> confirmed (владелец слота);
+    pending -> rejected (владелец слота);
+    pending/confirmed -> cancelled (сам фотограф).
+    """
+
+    pending = "pending"
+    confirmed = "confirmed"
+    rejected = "rejected"
+    cancelled = "cancelled"
+
+
 class AvailabilityStatus(str, enum.Enum):
     """Статус занятости слота в календаре владельца (площадка/специалист).
 
@@ -166,6 +180,12 @@ class AvailabilitySlot(Base):
     )
     # Внутренняя заметка владельца — фотографу НЕ отдаётся.
     note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Заявка, под которую зарезервирован слот (None — слот не зарезервирован).
+    booking_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("bookings.id", use_alter=True, name="fk_slot_booking"),
+        nullable=True,
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -179,4 +199,56 @@ class AvailabilitySlot(Base):
         return (
             f"<AvailabilitySlot id={self.id} owner_id={self.owner_id} "
             f"date={self.date} status={self.status}>"
+        )
+
+
+class Booking(Base):
+    """Заявка фотографа на дату к площадке/специалисту (target).
+
+    Резервирование слота:
+    - при создании заявки AvailabilitySlot(target_id, date).booking_id = Booking.id;
+    - при reject/cancel слот освобождается (booking_id = None).
+
+    Правило «фотограф != target» и корректность ролей проверяются на уровне
+    эндпоинта (сознательное упрощение MVP, как и для AvailabilitySlot.owner_id).
+    На пару (photographer_id, target_id, date) допускается одна запись
+    (UniqueConstraint) — защита от дублей заявок на уровне БД.
+    """
+
+    __tablename__ = "bookings"
+    __table_args__ = (
+        UniqueConstraint(
+            "photographer_id", "target_id", "date", name="uq_booking_photographer_target_date"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    photographer_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("users.id"),
+        nullable=False,
+        index=True,
+    )
+    target_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("users.id"),
+        nullable=False,
+        index=True,
+    )
+    date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    status: Mapped[BookingStatus] = mapped_column(
+        SAEnum(BookingStatus, name="booking_status", native_enum=False, length=20),
+        nullable=False,
+        default=BookingStatus.pending,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+    )
+
+    def __repr__(self) -> str:  # pragma: no cover - отладочное
+        return (
+            f"<Booking id={self.id} photographer_id={self.photographer_id} "
+            f"target_id={self.target_id} date={self.date} status={self.status}>"
         )

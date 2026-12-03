@@ -4,7 +4,7 @@
 
 ## Фаза
 
-**Backend MVP: auth (три роли) + admin moderation + приватные контакты фотографа.**
+**Backend MVP: auth (три роли) + admin moderation + приватные контакты фотографа + календарь занятости + поиск свободных окон и заявки с резервированием.**
 
 ## Сделано
 
@@ -15,6 +15,8 @@
 - **Приватная база контактов фотографа** — CRUD `/contacts` (модель `Contact`), видна только владельцу (`owner_id` из токена), доступ только для роли `photographer` (403 для остальных), чужой/несуществующий контакт -> 404.
 - **Модель занятости + CRUD слотов (`/availability`)** — модель `AvailabilitySlot` (date, status free/busy, note, unique owner+date), upsert/me/delete для владельца (venue/specialist), публичный просмотр занятости другого (только date+status, без note), note только владельцу, pending/rejected невидимы (404).
 - **Timing-атака на login закрыта** — `DUMMY_HASH` (bcrypt) выравнивает время ответа при несуществующем email; сообщение 401 одинаково для «нет юзера» и «неверный пароль».
+- **Поиск свободных окон** — `GET /availability/search?date=` (`routers/availability.py`): свободны approved venue/specialist без слота на дату или со слотом `free` без брони; `busy`/зарезервированные исключены; ответ только `target_id` + `date`.
+- **Заявки и резервирование (`/bookings`, `routers/bookings.py`)** — модель `Booking` (status pending/confirmed/rejected/cancelled, unique photographer+target+date); создание заявки только фотографом к approved venue/specialist, атомарно резервирует слот (`AvailabilitySlot.booking_id`); confirm/reject — только target, cancel — только фотограф; reject/cancel освобождают слот; дубли и занятость -> 409; `GET /bookings/my` и `/incoming`. Email-уведомления вне задачи (только статусы в БД).
 
 ## Блокеры
 
@@ -22,8 +24,9 @@
 
 ## Следующий шаг
 
-1. **ТЗ №4б — поиск свободных окон, заявка на дату, резервирование** (владелец: Cline): поиск «свободная площадка + специалист на дату», заявка на дату с атомарным резервированием слота (T005d/T005e). Календари площадки/специалиста (T005b/T005c) опираются на уже готовую модель слотов.
-2. Техдолг: T004a (rate limiting на login/register), T004b (JWT iat/revocation).
+1. **Виджет погоды (T005f)** — 10 дней, кэш, пометка «прогноз/климат» (владелец: Cline).
+2. **Email-уведомления по заявкам (T005g)** — письма по жизненному циклу заявки (создана/подтверждена/отклонена/напоминание).
+3. Техдолг: T004a (rate limiting на login/register), T004b (JWT iat/revocation); календари площадки/специалиста (T005b/T005c) — фронтенд.
 
 ## Принятые решения
 
