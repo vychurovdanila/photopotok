@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import settings
 from app.db import Base, engine
-from app.routers import admin, auth
+from app.routers import admin, auth, contacts
 
 # Импорт моделей нужен, чтобы Base знал о таблицах при create_all.
 from app import models  # noqa: F401
@@ -38,6 +38,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(admin.router)
+app.include_router(contacts.router)
 
 
 @app.get("/health", tags=["system"])

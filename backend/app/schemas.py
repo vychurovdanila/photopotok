@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models import UserRole, UserStatus
+from app.models import ContactType, UserRole, UserStatus
 
 # Простая проверка email без внешней зависимости (email-validator не входит в стек).
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -116,3 +117,64 @@ class ModerationOut(BaseModel):
     moderated_at: datetime | None = None
     moderated_by_id: int | None = None
     message: str
+
+
+# ---------------------------------------------------------------------------
+# Приватная база контактов фотографа
+# ---------------------------------------------------------------------------
+
+
+class ContactCreate(BaseModel):
+    """Тело запроса создания контакта.
+
+    owner_id НЕ принимается — он берётся из токена (current_user.id).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["specialist", "venue"]
+    name: str = Field(min_length=1, max_length=200)
+    role: str | None = Field(default=None, max_length=100)
+    notes: str | None = Field(default=None, max_length=2000)
+    rating: Literal[0, 1]
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("name не может быть пустым")
+        return value
+
+
+class ContactUpdate(BaseModel):
+    """Тело запроса обновления контакта.
+
+    Обновляются только notes и rating. Должно быть передано хотя бы одно поле.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    notes: str | None = Field(default=None, max_length=2000)
+    rating: Literal[0, 1] | None = None
+
+    @model_validator(mode="after")
+    def _at_least_one_field(self) -> "ContactUpdate":
+        if self.notes is None and self.rating is None:
+            raise ValueError("Нужно передать хотя бы одно поле: notes или rating")
+        return self
+
+
+class ContactOut(BaseModel):
+    """Представление контакта для владельца."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    owner_id: int
+    type: ContactType
+    name: str
+    role: str | None = None
+    notes: str | None = None
+    rating: int
+    created_at: datetime

@@ -1,6 +1,8 @@
 """Роутер аутентификации: регистрация, логин, текущий пользователь."""
 from __future__ import annotations
 
+import secrets
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -23,6 +25,26 @@ _ROLE_DEFAULT_STATUS: dict[UserRole, UserStatus] = {
     UserRole.specialist: UserStatus.pending,
     UserRole.venue: UserStatus.pending,
 }
+
+# Одинаковое сообщение для "нет юзера" и "неверный пароль" — не раскрываем,
+# существует ли email. Эталонный bcrypt-хэш от случайной строки, вычисляется
+# один раз при импорте и используется для выравнивания времени ответа
+# (защита от timing-атаки: bcrypt выполняется даже когда юзер не найден).
+DUMMY_HASH = hash_password(secrets.token_urlsafe(32))
+
+# Общее 401 для неудачного логина.
+_INVALID_CREDENTIALS = "Неверный email или пароль"
+_UNAUTHORIZED = 401
+_WWW_AUTH = {"WWW-Authenticate": "Bearer"}
+
+
+def _invalid_credentials() -> HTTPException:
+    """Единый ответ 401 для неуспешного логина (не раскрывает причину)."""
+    return HTTPException(
+        status_code=_UNAUTHORIZED,
+        detail=_INVALID_CREDENTIALS,
+        headers=_WWW_AUTH,
+    )
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
@@ -60,14 +82,21 @@ def register(payload: UserRegister, db: Session = Depends(get_db)) -> User:
 
 @router.post("/login", response_model=TokenOut)
 def login(payload: UserLogin, db: Session = Depends(get_db)) -> TokenOut:
-    """Логин по email/паролю, возвращает JWT."""
+    """Логин по email/паролю, возвращает JWT.
+
+    Защита от timing-атаки: если юзер не найден, всё равно выполняем bcrypt-verify
+    против DUMMY_HASH, чтобы время ответа не отличалось от случая неверного пароля.
+    Сообщение об ошибке одинаково для обоих случаев.
+    """
     user = db.scalar(select(User).where(User.email == payload.email))
-    if user is None or not verify_password(payload.password, user.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Неверный email или пароль",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    if user is None:
+        # Выравнивание времени: холостая проверка bcrypt при отсутствии юзера.
+        verify_password(payload.password, DUMMY_HASH)
+        raise _invalid_credentials()
+
+    if not verify_password(payload.password, user.password_hash):
+        raise _invalid_credentials()
+
     token = create_access_token(user)
     return TokenOut(access_token=token)
 
