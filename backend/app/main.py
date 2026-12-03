@@ -40,6 +40,10 @@ app.include_router(auth.router)
 app.include_router(admin.router)
 app.include_router(contacts.router)
 app.include_router(availability.router)
+# Публичный доступ (каталог услуг / занятость владельца) — без авторизации.
+app.include_router(availability.public_router)
+# Служебный роутер без авторизации (dev): POST /availability/slots/generate.
+app.include_router(availability.service_router)
 app.include_router(bookings.router)
 
 

@@ -185,41 +185,64 @@ class ContactOut(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class SlotUpsert(BaseModel):
-    """Тело POST /availability/slots — создать или обновить слот на дату.
+class ProductCreate(BaseModel):
+    """Тело POST /availability/products — создать услугу владельца.
 
     owner_id НЕ принимается: он берётся из токена (current_user.id).
-    status тоже не принимается: слот всегда создаётся/обновляется как "free".
-    extra="forbid" -> лишние поля (в т.ч. owner_id и status) дают 422.
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    date: date
-    note: str | None = Field(default=None, max_length=500)
+    name: str = Field(min_length=1, max_length=200)
+    duration_hours: int = Field(gt=0, le=24)
 
 
-class SlotOwnerOut(BaseModel):
-    """Слот для владельца календаря (полные поля, включая приватную note)."""
+class ProductOut(BaseModel):
+    """Представление услуги владельца."""
 
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    date: date
-    status: AvailabilityStatus
-    note: str | None = None
-    updated_at: datetime
+    name: str
+    duration_hours: int
 
 
-class SlotPublicOut(BaseModel):
-    """Публичный вид занятости для фотографа: только date + status.
+class ScheduleCreate(BaseModel):
+    """Тело POST /availability/schedule — окно рабочего расписания на день недели.
 
-    Минимум данных: без id, без owner_id, без note и без updated_at.
+    day_of_week: 0=Пн .. 6=Вс. start_hour/end_hour — целые часы (0..24).
     """
+
+    model_config = ConfigDict(extra="forbid")
+
+    day_of_week: int = Field(ge=0, le=6)
+    start_hour: int = Field(ge=0, le=24)
+    end_hour: int = Field(ge=0, le=24)
+
+    @model_validator(mode="after")
+    def _check_hours(self) -> "ScheduleCreate":
+        if self.start_hour >= self.end_hour:
+            raise ValueError("start_hour должен быть меньше end_hour")
+        return self
+
+
+class ExceptionCreate(BaseModel):
+    """Тело POST /availability/exceptions — исключение в расписании на дату."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: date
+    is_full_day: bool = False
+
+
+class SlotOut(BaseModel):
+    """Представление часового слота: id + интервал времени + статус."""
 
     model_config = ConfigDict(from_attributes=True)
 
-    date: date
+    id: int
+    start_time: datetime
+    end_time: datetime
     status: AvailabilityStatus
 
 
@@ -264,7 +287,7 @@ class FreeSlotOut(BaseModel):
 
 
 class BookingCreate(BaseModel):
-    """Тело POST /bookings — заявка фотографа на дату к площадке/специалисту.
+    """Тело POST /bookings — заявка фотографа на слот к площадке/специалисту.
 
     photographer_id НЕ принимается: он берётся из токена (current_user.id).
     """
@@ -272,7 +295,9 @@ class BookingCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     target_id: int
-    date: date
+    product_id: int
+    start_time: datetime
+    duration_hours: int = Field(gt=0, le=24)
 
 
 class BookingOut(BaseModel):
@@ -283,6 +308,8 @@ class BookingOut(BaseModel):
     id: int
     photographer_id: int
     target_id: int
-    date: date
+    product_id: int
+    start_time: datetime
+    duration_hours: int
     status: BookingStatus
     created_at: datetime

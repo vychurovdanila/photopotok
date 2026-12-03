@@ -1,38 +1,51 @@
-"""Роутер календаря занятости (слоты).
+"""Роутер календаря занятости владельца (площадка/специалист).
 
-Весь роутер закрыт зависимостью get_current_user: любой аутентифицированный
-пользователь может читать занятость других (публичный вид), но вести календарь
-(создавать/обновлять/удалять слоты) разрешено только ролям venue и specialist.
+Модель занятости — часовые слоты (AvailabilitySlot: start_time/end_time).
 
-Правила MVP:
-- Занятость хранится по календарным дням (date, без времени).
-- Один слот на дату на владельца (UniqueConstraint uq_owner_date) -> POST upsert.
-- owner_id всегда берётся из токена (current_user.id), НЕ из тела запроса.
-- Чужой/несуществующий слот -> 404 (факт существования не раскрывается).
-- Публичный вид занятости отдаёт только date + status (без note и служебных полей).
-- pending/rejected пользователи невидимы для публичного просмотра -> 404.
+Эндпоинты:
+- GET  /availability/weather                  — виджет погоды для площадки;
+- POST /availability/products                 — создать услугу владельца;
+- GET  /availability/products/{user_id}       — список услуг пользователя (публично);
+- POST /availability/schedule                 — задать рабочее расписание (дни недели);
+- POST /availability/exceptions               — задать исключение на дату;
+- GET  /availability/slots/me                 — слоты владельца на 30 дней вперёд;
+- POST /availability/slots/generate           — СЛУЖЕБНЫЙ (dev): сгенерировать слоты;
+- GET  /availability/search                   — поиск свободных целей (упрощённо);
+- GET  /availability/users/{user_id}          — публичный вид слотов пользователя.
 
-ВНЕ этой задачи: поиск свободных окон, заявки, резервирование, погода, email.
+Весь роутер закрыт get_current_user, КРОМЕ служебного /slots/generate (dev, без auth).
+Правило «владелец календаря — только venue/specialist» проверяется на уровне эндпоинта.
 """
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, time, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
-from app.models import AvailabilitySlot, AvailabilityStatus, User, UserRole, UserStatus
-from app.services import weather as weather_service
+from app.models import (
+    AvailabilitySlot,
+    AvailabilityStatus,
+    Product,
+    ScheduleException,
+    User,
+    UserRole,
+    UserStatus,
+    WorkSchedule,
+)
 from app.schemas import (
+    ExceptionCreate,
     FreeSlotOut,
-    SlotOwnerOut,
-    SlotPublicOut,
-    SlotUpsert,
+    ProductCreate,
+    ProductOut,
+    ScheduleCreate,
+    SlotOut,
     SlotsRangeQuery,
 )
 from app.security import get_current_user
+from app.services import weather as weather_service
 
 router = APIRouter(
     prefix="/availability",
@@ -40,47 +53,17 @@ router = APIRouter(
     dependencies=[Depends(get_current_user)],
 )
 
+# Публичный роутер (без авторизации): каталог услуг и вид занятости владельца.
+public_router = APIRouter(prefix="/availability", tags=["availability-public"])
+
 # Роли, которым разрешено вести календарь занятости.
 _CALENDAR_ROLES = (UserRole.venue, UserRole.specialist)
 
 # Роли, чью занятость можно смотреть публично (фотографу).
 _PUBLIC_ROLES = (UserRole.venue, UserRole.specialist)
 
-
-@router.get("/weather")
-def get_venue_weather(
-    target_id: int = Query(..., description="id площадки (role=venue)"),
-    date_: date = Query(..., alias="date", description="Дата в формате YYYY-MM-DD"),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> dict:
-    """Виджет погоды для площадки на дату.
-
-    Доступ: любой авторизованный пользователь (роутер уже закрыт get_current_user).
-    target_id должен быть venue со статусом approved, иначе 404 (не раскрываем факт).
-    Без координат -> source="unavailable". Доступен кэш на 1 час; горизонт 10 дней.
-    """
-    target = db.get(User, target_id)
-    if (
-        target is None
-        or target.role != UserRole.venue
-        or target.status != UserStatus.approved
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Площадка не найдена",
-        )
-
-    if target.latitude is None or target.longitude is None:
-        return {"source": "unavailable", "message": "Координаты не заданы"}
-
-    result = weather_service.format_weather_for_date(
-        target.latitude, target.longitude, date_.isoformat()
-    )
-    result["target_id"] = target.id
-    if target.city:
-        result["city"] = target.city
-    return result
+# Горизонт генерации слотов (дни вперёд).
+_GENERATE_DAYS = 30
 
 
 def _require_calendar_owner(current_user: User) -> None:
@@ -106,99 +89,297 @@ def _validate_range(from_date: date, to_date: date) -> SlotsRangeQuery:
         )
 
 
-@router.post("/slots", response_model=SlotOwnerOut)
-def upsert_slot(
-    payload: SlotUpsert,
-    response: Response,
+@router.get("/weather")
+def get_venue_weather(
+    target_id: int = Query(..., description="id площадки (role=venue)"),
+    date_: date = Query(..., alias="date", description="Дата в формате YYYY-MM-DD"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
-) -> AvailabilitySlot:
-    """UPSERT слота владельца на дату.
+) -> dict:
+    """Виджет погоды для площадки на дату.
 
-    Создаёт новый слот (201) или обновляет существующий на ту же дату (200).
-    owner_id берётся из токена, не из тела запроса.
+    Доступ: любой авторизованный пользователь (роутер закрыт get_current_user).
+    target_id должен быть venue со статусом approved, иначе 404 (не раскрываем факт).
+    """
+    target = db.get(User, target_id)
+    if (
+        target is None
+        or target.role != UserRole.venue
+        or target.status != UserStatus.approved
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Площадка не найдена",
+        )
+
+    if target.latitude is None or target.longitude is None:
+        return {"source": "unavailable", "message": "Координаты не заданы"}
+
+    result = weather_service.format_weather_for_date(
+        target.latitude, target.longitude, date_.isoformat()
+    )
+    result["target_id"] = target.id
+    if target.city:
+        result["city"] = target.city
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Продукты (услуги владельца)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/products", response_model=ProductOut, status_code=status.HTTP_201_CREATED)
+def create_product(
+    payload: ProductCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Product:
+    """Создаёт услугу владельца (venue/specialist). owner_id берётся из токена."""
+    _require_calendar_owner(current_user)
+
+    product = Product(
+        owner_id=current_user.id,
+        name=payload.name,
+        duration_hours=payload.duration_hours,
+    )
+    db.add(product)
+    db.commit()
+    db.refresh(product)
+    return product
+
+
+@public_router.get("/products/{user_id}", response_model=list[ProductOut])
+def list_products(
+    user_id: int,
+    db: Session = Depends(get_db),
+) -> list[Product]:
+    """Публичный список услуг пользователя (для выбора при бронировании)."""
+    stmt = (
+        select(Product)
+        .where(Product.owner_id == user_id)
+        .order_by(Product.id.asc())
+    )
+    return list(db.scalars(stmt).all())
+
+
+# ---------------------------------------------------------------------------
+# Рабочее расписание и исключения
+# ---------------------------------------------------------------------------
+
+
+@router.post("/schedule", status_code=status.HTTP_200_OK)
+def set_schedule(
+    payload: list[ScheduleCreate],
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Задаёт рабочее расписание владельца (дни недели + часы).
+
+    Перезаписывает прежнее расписание: старые записи удаляются, новые создаются.
+    owner_id берётся из токена.
     """
     _require_calendar_owner(current_user)
 
-    slot = db.scalar(
-        select(AvailabilitySlot).where(
-            AvailabilitySlot.owner_id == current_user.id,
-            AvailabilitySlot.date == payload.date,
+    db.execute(delete(WorkSchedule).where(WorkSchedule.owner_id == current_user.id))
+    for item in payload:
+        db.add(
+            WorkSchedule(
+                owner_id=current_user.id,
+                day_of_week=item.day_of_week,
+                start_hour=item.start_hour,
+                end_hour=item.end_hour,
+            )
+        )
+    db.commit()
+    return {"owner_id": current_user.id, "saved": len(payload)}
+
+
+@router.post("/exceptions", status_code=status.HTTP_201_CREATED)
+def create_exception(
+    payload: ExceptionCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Создаёт исключение в расписании владельца на дату (например, выходной).
+
+    owner_id берётся из токена. На одну дату — одно исключение (перезапись).
+    """
+    _require_calendar_owner(current_user)
+
+    existing = db.scalar(
+        select(ScheduleException).where(
+            ScheduleException.owner_id == current_user.id,
+            ScheduleException.date == payload.date,
         )
     )
-
-    if slot is None:
-        slot = AvailabilitySlot(
-            owner_id=current_user.id,
-            date=payload.date,
-            status=AvailabilityStatus.free,
-            note=payload.note,
+    if existing is None:
+        db.add(
+            ScheduleException(
+                owner_id=current_user.id,
+                date=payload.date,
+                is_full_day=payload.is_full_day,
+            )
         )
-        db.add(slot)
-        response.status_code = status.HTTP_201_CREATED
     else:
-        # Слоты создаются и обновляются только как "free" (статус задаёт бэкенд).
-        slot.status = AvailabilityStatus.free
-        slot.note = payload.note
-        response.status_code = status.HTTP_200_OK
-
+        existing.is_full_day = payload.is_full_day
     db.commit()
-    db.refresh(slot)
-    return slot
+    return {"owner_id": current_user.id, "date": payload.date, "is_full_day": payload.is_full_day}
 
 
-@router.get("/slots/me", response_model=list[SlotOwnerOut])
+# ---------------------------------------------------------------------------
+# Генерация и чтение часовых слотов
+# ---------------------------------------------------------------------------
+
+
+def _naive_utc(dt: datetime) -> datetime:
+    """Приводит datetime к naive-UTC (SQLite хранит/отдаёт naive значения)."""
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _slot_status_for_day(db: Session, owner_id: int, day: date) -> AvailabilityStatus | None:
+    """Определяет статус слотов на день с учётом исключений.
+
+    Возвращает:
+    - None, если день рабочий (генерируем часы по WorkSchedule);
+    - AvailabilityStatus.off, если на день есть ScheduleException(is_full_day=True).
+    """
+    exception = db.scalar(
+        select(ScheduleException).where(
+            ScheduleException.owner_id == owner_id,
+            ScheduleException.date == day,
+        )
+    )
+    if exception is not None and exception.is_full_day:
+        return AvailabilityStatus.off
+    return None
+
+
+def _generate_slots_for_owner(db: Session, owner_id: int) -> int:
+    """Генерирует часовые слоты одного владельца на 30 дней вперёд.
+
+    Логика:
+    - берём WorkSchedule владельца (дни недели + часы);
+    - цикл по дням от сегодня до +30 дней;
+    - если на день есть ScheduleException(is_full_day=True) — один слот
+      00:00..23:59 со статусом "off";
+    - если день рабочий (совпал day_of_week) — слоты по 1 часу (start_hour..end_hour);
+    - уже существующие слоты (по start_time) пропускаются.
+
+    Возвращает число созданных слотов.
+    """
+    today = datetime.now(timezone.utc).date()
+    last_day = today + timedelta(days=_GENERATE_DAYS)
+
+    schedules = list(
+        db.scalars(select(WorkSchedule).where(WorkSchedule.owner_id == owner_id)).all()
+    )
+    # day_of_week -> список окон расписания.
+    by_weekday: dict[int, list[WorkSchedule]] = {}
+    for sched in schedules:
+        by_weekday.setdefault(sched.day_of_week, []).append(sched)
+
+    # Уже существующие слоты владельца (по start_time), чтобы не дублировать.
+    # SQLite отдаёт naive datetime, поэтому нормализуем ключ к naive-UTC.
+    existing_starts = {
+        _naive_utc(stored)
+        for stored in db.scalars(
+            select(AvailabilitySlot.start_time).where(
+                AvailabilitySlot.owner_id == owner_id,
+            )
+        ).all()
+    }
+
+    created = 0
+    day = today
+    while day <= last_day:
+        status_override = _slot_status_for_day(db, owner_id, day)
+        if status_override is AvailabilityStatus.off:
+            # Нерабочий день: один слот на весь день.
+            start_dt = datetime.combine(day, time(0, 0), tzinfo=timezone.utc)
+            end_dt = datetime.combine(day, time(23, 59), tzinfo=timezone.utc)
+            start_key = _naive_utc(start_dt)
+            if start_key not in existing_starts:
+                db.add(
+                    AvailabilitySlot(
+                        owner_id=owner_id,
+                        start_time=start_dt,
+                        end_time=end_dt,
+                        status=AvailabilityStatus.off,
+                    )
+                )
+                existing_starts.add(start_key)
+                created += 1
+        else:
+            for sched in by_weekday.get(day.weekday(), []):
+                hour = sched.start_hour
+                while hour < sched.end_hour:
+                    start_dt = datetime.combine(day, time(hour, 0), tzinfo=timezone.utc)
+                    end_dt = datetime.combine(day, time(hour + 1, 0), tzinfo=timezone.utc)
+                    start_key = _naive_utc(start_dt)
+                    if start_key not in existing_starts:
+                        db.add(
+                            AvailabilitySlot(
+                                owner_id=owner_id,
+                                start_time=start_dt,
+                                end_time=end_dt,
+                                status=AvailabilityStatus.free,
+                            )
+                        )
+                        existing_starts.add(start_key)
+                        created += 1
+                    hour += 1
+        day += timedelta(days=1)
+    return created
+
+
+# Служебный роутер БЕЗ авторизации (dev-удобство: прогреть слоты всех владельцев).
+service_router = APIRouter(prefix="/availability", tags=["availability-dev"])
+
+
+@service_router.post("/slots/generate", status_code=status.HTTP_200_OK)
+def generate_slots(db: Session = Depends(get_db)) -> dict:
+    """СЛУЖЕБНЫЙ (dev, без авторизации): генерирует слоты для всех venue/specialist.
+
+    Проходит по всем пользователям ролей venue/specialist и создаёт их часовые
+    слоты на 30 дней вперёд по их WorkSchedule/ScheduleException.
+    """
+    owners = db.scalars(select(User).where(User.role.in_(_CALENDAR_ROLES))).all()
+    total_created = 0
+    processed = 0
+    for owner in owners:
+        total_created += _generate_slots_for_owner(db, owner.id)
+        processed += 1
+    db.commit()
+    return {"owners": processed, "created": total_created}
+
+
+@router.get("/slots/me", response_model=list[SlotOut])
 def list_my_slots(
-    from_date: date = Query(..., description="Начало диапазона (включительно)."),
-    to_date: date = Query(..., description="Конец диапазона (включительно)."),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[AvailabilitySlot]:
-    """Список собственных слотов в диапазоне (только владелец).
-
-    Диапазон: from_date <= to_date, не больше 90 дней, иначе 422.
-    """
+    """Список собственных слотов владельца на 30 дней вперёд (из БД)."""
     _require_calendar_owner(current_user)
-    rng = _validate_range(from_date, to_date)
+
+    today = datetime.now(timezone.utc).date()
+    horizon_start = datetime.combine(today, time(0, 0), tzinfo=timezone.utc)
+    horizon_end = datetime.combine(
+        today + timedelta(days=_GENERATE_DAYS + 1), time(0, 0), tzinfo=timezone.utc
+    )
 
     stmt = (
         select(AvailabilitySlot)
         .where(
             AvailabilitySlot.owner_id == current_user.id,
-            AvailabilitySlot.date >= rng.from_date,
-            AvailabilitySlot.date <= rng.to_date,
+            AvailabilitySlot.start_time >= horizon_start,
+            AvailabilitySlot.start_time < horizon_end,
         )
-        .order_by(AvailabilitySlot.date.asc())
+        .order_by(AvailabilitySlot.start_time.asc())
     )
     return list(db.scalars(stmt).all())
-
-@router.delete("/slots/{slot_date}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_slot(
-    slot_date: date,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-) -> Response:
-    """Удаляет собственный слот на дату (owner_id + date).
-
-    Чужой/несуществующий слот -> 404 (существование не раскрывается).
-    """
-    _require_calendar_owner(current_user)
-
-    slot = db.scalar(
-        select(AvailabilitySlot).where(
-            AvailabilitySlot.owner_id == current_user.id,
-            AvailabilitySlot.date == slot_date,
-        )
-    )
-    if slot is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Слот не найден",
-        )
-
-    db.delete(slot)
-    db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/search", response_model=list[FreeSlotOut])
@@ -206,19 +387,20 @@ def search_free_slots(
     booking_date: date = Query(..., alias="date", description="Дата поиска (YYYY-MM-DD)."),
     db: Session = Depends(get_db),
 ) -> list[FreeSlotOut]:
-    """Поиск свободных площадок/специалистов на дату.
+    """Поиск площадок/специалистов, свободных на дату.
 
-    Свободным считается утверждённый (approved) пользователь роли venue/specialist,
-    у которого на эту дату НЕТ слота вовсе ИЛИ есть слот со status="free" и без
-    зарезервированной заявки (booking_id IS NULL). Занятые (status="busy") или уже
-    зарезервированные (booking_id IS NOT NULL) цели исключаются.
-
-    Для каждой цели отдаём role и name (name — часть email до @).
+    Свободным считается утверждённый (approved) venue/specialist, у которого на
+    эту дату есть хотя бы один слот со status="free" и без привязанной заявки.
+    Отдаём role и name (часть email до @).
     """
-    occupied_owner_ids = select(AvailabilitySlot.owner_id).where(
-        AvailabilitySlot.date == booking_date,
-        (AvailabilitySlot.status == AvailabilityStatus.busy)
-        | (AvailabilitySlot.booking_id.is_not(None)),
+    day_start = datetime.combine(booking_date, time(0, 0), tzinfo=timezone.utc)
+    day_end = day_start + timedelta(days=1)
+
+    free_owner_ids = select(AvailabilitySlot.owner_id).where(
+        AvailabilitySlot.start_time >= day_start,
+        AvailabilitySlot.start_time < day_end,
+        AvailabilitySlot.status == AvailabilityStatus.free,
+        AvailabilitySlot.booking_id.is_(None),
     )
 
     stmt = (
@@ -226,7 +408,7 @@ def search_free_slots(
         .where(
             User.role.in_(_PUBLIC_ROLES),
             User.status == UserStatus.approved,
-            User.id.not_in(occupied_owner_ids),
+            User.id.in_(free_owner_ids),
         )
         .order_by(User.id.asc())
     )
@@ -241,40 +423,41 @@ def search_free_slots(
     ]
 
 
-@router.get("/users/{user_id}", response_model=list[SlotPublicOut])
+@public_router.get("/users/{user_id}", response_model=list[SlotOut])
 def list_user_slots(
     user_id: int,
-    from_date: date = Query(..., description="Начало диапазона (включительно)."),
-    to_date: date = Query(..., description="Конец диапазона (включительно)."),
     db: Session = Depends(get_db),
 ) -> list[AvailabilitySlot]:
-    """Публичный просмотр занятости пользователя (для фотографов).
+    """Публичный просмотр слотов пользователя на 30 дней вперёд (для фотографов).
 
-    Отдаёт только date + status. Видны только пользователи роли venue/specialist
-    со статусом approved; иначе 404 (в т.ч. pending/rejected невидимы).
-    Диапазон: from_date <= to_date, не больше 90 дней, иначе 422.
+    Видны только venue/specialist со статусом approved; иначе 404.
     """
-    rng = _validate_range(from_date, to_date)
-
     target = db.get(User, user_id)
     if (
         target is None
         or target.role not in _PUBLIC_ROLES
         or target.status != UserStatus.approved
     ):
-        # Единый 404: не раскрываем ни существование, ни статус пользователя.
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Пользователь не найден",
         )
 
+    today = datetime.now(timezone.utc).date()
+    horizon_start = datetime.combine(today, time(0, 0), tzinfo=timezone.utc)
+    horizon_end = datetime.combine(
+        today + timedelta(days=_GENERATE_DAYS + 1), time(0, 0), tzinfo=timezone.utc
+    )
+
     stmt = (
         select(AvailabilitySlot)
         .where(
             AvailabilitySlot.owner_id == user_id,
-            AvailabilitySlot.date >= rng.from_date,
-            AvailabilitySlot.date <= rng.to_date,
+            AvailabilitySlot.start_time >= horizon_start,
+            AvailabilitySlot.start_time < horizon_end,
         )
-        .order_by(AvailabilitySlot.date.asc())
+        .order_by(AvailabilitySlot.start_time.asc())
     )
     return list(db.scalars(stmt).all())
+
+
