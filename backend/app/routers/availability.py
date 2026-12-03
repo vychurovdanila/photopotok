@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.models import AvailabilitySlot, AvailabilityStatus, User, UserRole, UserStatus
+from app.services import weather as weather_service
 from app.schemas import (
     FreeSlotOut,
     SlotOwnerOut,
@@ -44,6 +45,42 @@ _CALENDAR_ROLES = (UserRole.venue, UserRole.specialist)
 
 # Роли, чью занятость можно смотреть публично (фотографу).
 _PUBLIC_ROLES = (UserRole.venue, UserRole.specialist)
+
+
+@router.get("/weather")
+def get_venue_weather(
+    target_id: int = Query(..., description="id площадки (role=venue)"),
+    date_: date = Query(..., alias="date", description="Дата в формате YYYY-MM-DD"),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Виджет погоды для площадки на дату.
+
+    Доступ: любой авторизованный пользователь (роутер уже закрыт get_current_user).
+    target_id должен быть venue со статусом approved, иначе 404 (не раскрываем факт).
+    Без координат -> source="unavailable". Доступен кэш на 1 час; горизонт 10 дней.
+    """
+    target = db.get(User, target_id)
+    if (
+        target is None
+        or target.role != UserRole.venue
+        or target.status != UserStatus.approved
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Площадка не найдена",
+        )
+
+    if target.latitude is None or target.longitude is None:
+        return {"source": "unavailable", "message": "Координаты не заданы"}
+
+    result = weather_service.format_weather_for_date(
+        target.latitude, target.longitude, date_.isoformat()
+    )
+    result["target_id"] = target.id
+    if target.city:
+        result["city"] = target.city
+    return result
 
 
 def _require_calendar_owner(current_user: User) -> None:

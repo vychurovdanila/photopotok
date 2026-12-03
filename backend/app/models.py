@@ -9,6 +9,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     Enum as SAEnum,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -106,6 +107,11 @@ class User(Base):
         ForeignKey("users.id"),
         nullable=True,
     )
+
+    # --- Геолокация площадки (только для role=venue; используется виджетом погоды) ---
+    city: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     def __repr__(self) -> str:  # pragma: no cover - отладочное
         return f"<User id={self.id} email={self.email!r} role={self.role} status={self.status}>"

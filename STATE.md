@@ -16,6 +16,7 @@
 - **Модель занятости + CRUD слотов (`/availability`)** — модель `AvailabilitySlot` (date, status free/busy, note, unique owner+date), upsert/me/delete для владельца (venue/specialist), публичный просмотр занятости другого (только date+status, без note), note только владельцу, pending/rejected невидимы (404).
 - **Timing-атака на login закрыта** — `DUMMY_HASH` (bcrypt) выравнивает время ответа при несуществующем email; сообщение 401 одинаково для «нет юзера» и «неверный пароль».
 - **Поиск свободных окон** — `GET /availability/search?date=` (`routers/availability.py`): свободны approved venue/specialist без слота на дату или со слотом `free` без брони; `busy`/зарезервированные исключены; ответ только `target_id` + `date`.
+- **Виджет погоды для площадок (T005f)** — `app/services/weather.py`: `get_weather`/`format_weather_for_date` через Open-Meteo (stdlib `urllib`, без новых зависимостей), in-memory кэш 1 час, горизонт точного прогноза 10 дней ("climate" дальше), graceful fallback ("unavailable") при сбое API. Поля venue `latitude`/`longitude`/`city` в `User`. Эндпоинт `GET /availability/weather?target_id&date` (любой авторизованный; target — approved venue, иначе 404).
 - **Email-уведомления заявок (T005g)** — `app/services/email.py`: `send_email` (stdlib `smtplib`, TLS по `SMTP_TLS`) + шаблоны created/confirmed/rejected/cancelled; вызовы через FastAPI `BackgroundTasks` в `/bookings` (не блокируют ответ). Без `SMTP_HOST` — dev-режим: `[DEV EMAIL] to=... subject=...` в лог; ошибки SMTP логируются и не ломают создание/смену статуса заявки. Настройки `SMTP_*` в `config.py`/`.env.example`.
 - **Заявки и резервирование (`/bookings`, `routers/bookings.py`)** — модель `Booking` (status pending/confirmed/rejected/cancelled, unique photographer+target+date); создание заявки только фотографом к approved venue/specialist, атомарно резервирует слот (`AvailabilitySlot.booking_id`); confirm/reject — только target, cancel — только фотограф; reject/cancel освобождают слот; дубли и занятость -> 409; `GET /bookings/my` и `/incoming`.
 
@@ -25,8 +26,7 @@
 
 ## Следующий шаг
 
-1. **Виджет погоды (T005f)** — 10 дней, кэш, пометка «прогноз/климат» (владелец: Cline).
-2. **Фронтенд (React):** календари площадки/специалиста (T005b/T005c), поиск окон и заявки.
+1. **Фронтенд (React):** календари площадки/специалиста (T005b/T005c), поиск окон, заявки и виджет погоды.
 3. Техдолг: T004a (rate limiting на login/register), T004b (JWT iat/revocation).
 
 ## Принятые решения
