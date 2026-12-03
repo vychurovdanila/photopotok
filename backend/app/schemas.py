@@ -2,12 +2,12 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.models import ContactType, UserRole, UserStatus
+from app.models import AvailabilityStatus, ContactType, UserRole, UserStatus
 
 # Простая проверка email без внешней зависимости (email-validator не входит в стек).
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -178,3 +178,66 @@ class ContactOut(BaseModel):
     notes: str | None = None
     rating: int
     created_at: datetime
+
+
+# ---------------------------------------------------------------------------
+# Календарь занятости (слоты): владелец (venue/specialist) и публичный вид
+# ---------------------------------------------------------------------------
+
+
+class SlotUpsert(BaseModel):
+    """Тело POST /availability/slots — создать или обновить слот на дату.
+
+    owner_id НЕ принимается: он берётся из токена (current_user.id).
+    extra="forbid" -> лишние поля (в т.ч. owner_id) дают 422.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: date
+    status: Literal["free", "busy"]
+    note: str | None = Field(default=None, max_length=500)
+
+
+class SlotOwnerOut(BaseModel):
+    """Слот для владельца календаря (полные поля, включая приватную note)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    date: date
+    status: AvailabilityStatus
+    note: str | None = None
+    updated_at: datetime
+
+
+class SlotPublicOut(BaseModel):
+    """Публичный вид занятости для фотографа: только date + status.
+
+    Минимум данных: без id, без owner_id, без note и без updated_at.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    date: date
+    status: AvailabilityStatus
+
+
+class SlotsRangeQuery(BaseModel):
+    """Диапазон дат для выборки слотов.
+
+    Валидация: from_date <= to_date и диапазон не больше 90 дней.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    from_date: date
+    to_date: date
+
+    @model_validator(mode="after")
+    def _check_range(self) -> "SlotsRangeQuery":
+        if self.from_date > self.to_date:
+            raise ValueError("from_date не может быть позже to_date")
+        if (self.to_date - self.from_date).days > 90:
+            raise ValueError("Диапазон не может превышать 90 дней")
+        return self

@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import enum
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import (
     CheckConstraint,
+    Date,
     DateTime,
     Enum as SAEnum,
     ForeignKey,
     Integer,
     String,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -42,6 +44,17 @@ class ContactType(str, enum.Enum):
 
     specialist = "specialist"
     venue = "venue"
+
+
+class AvailabilityStatus(str, enum.Enum):
+    """Статус занятости слота в календаре владельца (площадка/специалист).
+
+    Для фотографа статус отдаётся как есть (только date + status),
+    внутренняя заметка (note) наружу не уходит.
+    """
+
+    free = "free"
+    busy = "busy"
 
 
 def _utcnow() -> datetime:
@@ -120,3 +133,50 @@ class Contact(Base):
 
     def __repr__(self) -> str:  # pragma: no cover - отладочное
         return f"<Contact id={self.id} owner_id={self.owner_id} type={self.type} name={self.name!r}>"
+
+
+class AvailabilitySlot(Base):
+    """Слот занятости владельца календаря (площадка или специалист) на дату.
+
+    MVP-упрощение: занятость хранится по календарным дням (date, без времени).
+    На пару (owner_id, date) допускается ровно одна запись (UniqueConstraint),
+    поэтому POST выполняет upsert (создание или обновление существующего слота).
+
+    Правило «владелец — только venue/specialist» проверяется на уровне эндпоинта,
+    а не БД (сознательное упрощение MVP).
+    """
+
+    __tablename__ = "availability_slots"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "date", name="uq_owner_date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    owner_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("users.id"),
+        nullable=False,
+        index=True,
+    )
+    date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    status: Mapped[AvailabilityStatus] = mapped_column(
+        SAEnum(AvailabilityStatus, name="availability_status", native_enum=False, length=20),
+        nullable=False,
+        default=AvailabilityStatus.free,
+    )
+    # Внутренняя заметка владельца — фотографу НЕ отдаётся.
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utcnow,
+        onupdate=_utcnow,
+    )
+
+    owner: Mapped[User] = relationship("User", backref="availability_slots")
+
+    def __repr__(self) -> str:  # pragma: no cover - отладочное
+        return (
+            f"<AvailabilitySlot id={self.id} owner_id={self.owner_id} "
+            f"date={self.date} status={self.status}>"
+        )
