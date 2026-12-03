@@ -1,0 +1,1 @@
+"""Photopotok backend application package."""
