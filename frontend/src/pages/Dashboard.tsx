@@ -1,6 +1,15 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { clearToken, extractError, getMe, User } from "../lib/api";
+import Contacts from "../components/Contacts";
+import Search from "../components/Search";
+import {
+  clearToken,
+  Contact,
+  extractError,
+  getContacts,
+  getMe,
+  User,
+} from "../lib/api";
 
 const ROLE_LABELS: Record<string, string> = {
   photographer: "Фотограф",
@@ -12,7 +21,14 @@ const ROLE_LABELS: Record<string, string> = {
 export default function Dashboard() {
   const navigate = useNavigate();
   const [user, setUser] = useState<User | null>(null);
+  const [contacts, setContacts] = useState<Contact[]>([]);
   const [error, setError] = useState<string | null>(null);
+
+  const loadContacts = useCallback(() => {
+    getContacts()
+      .then(setContacts)
+      .catch((err) => setError(extractError(err)));
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -28,16 +44,27 @@ export default function Dashboard() {
     };
   }, []);
 
+  useEffect(() => {
+    loadContacts();
+  }, [loadContacts]);
+
   function onLogout() {
     clearToken();
     navigate("/login");
   }
 
   return (
-    <div className="min-h-screen bg-gray-100 px-4 py-10">
-      <div className="mx-auto max-w-2xl bg-white rounded-xl shadow p-8">
-        <div className="flex items-center justify-between mb-6">
-          <h1 className="text-2xl font-bold text-gray-900">Photopotok</h1>
+    <div className="min-h-screen bg-gray-100">
+      <header className="bg-white shadow">
+        <div className="mx-auto max-w-5xl px-4 py-4 flex items-center justify-between">
+          <div className="flex items-baseline gap-3">
+            <h1 className="text-xl font-bold text-gray-900">Photopotok</h1>
+            {user && (
+              <span className="text-sm text-gray-500 hidden sm:inline">
+                {user.email} · {ROLE_LABELS[user.role] ?? user.role}
+              </span>
+            )}
+          </div>
           <button
             onClick={onLogout}
             className="rounded border border-gray-300 px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50"
@@ -45,27 +72,25 @@ export default function Dashboard() {
             Выйти
           </button>
         </div>
+      </header>
 
-        <p className="text-lg text-gray-800">Dashboard</p>
-
+      <main className="mx-auto max-w-5xl px-4 py-8">
         {error && (
-          <div className="mt-4 rounded bg-red-50 text-red-700 text-sm px-3 py-2">{error}</div>
+          <div className="mb-6 rounded bg-red-50 text-red-700 text-sm px-3 py-2">{error}</div>
         )}
 
-        {user && (
-          <div className="mt-4 space-y-1 text-sm text-gray-700">
-            <p>
-              Вы вошли как <span className="font-medium">{user.email}</span>
-            </p>
-            <p>
-              Роль: <span className="font-medium">{ROLE_LABELS[user.role] ?? user.role}</span>
-            </p>
-            <p>
-              Статус: <span className="font-medium">{user.status}</span>
-            </p>
-          </div>
+        {user && !error && (
+          <p className="mb-6 text-sm text-gray-600">
+            Вы вошли как <span className="font-medium">{user.email}</span> (
+            {ROLE_LABELS[user.role] ?? user.role})
+          </p>
         )}
-      </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <Contacts contacts={contacts} onChanged={loadContacts} />
+          <Search />
+        </div>
+      </main>
     </div>
   );
 }

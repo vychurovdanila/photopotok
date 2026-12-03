@@ -71,6 +71,89 @@ export async function getMe(): Promise<User> {
   return data;
 }
 
+// ---------------------------------------------------------------------------
+// Контакты фотографа (приватная база)
+// ---------------------------------------------------------------------------
+
+export type ContactType = "specialist" | "venue";
+
+export interface Contact {
+  id: number;
+  owner_id: number;
+  type: ContactType;
+  name: string;
+  role?: string | null;
+  notes?: string | null;
+  rating: number;
+  created_at: string;
+}
+
+export interface ContactCreate {
+  type: ContactType;
+  name: string;
+  role?: string | null;
+  notes?: string | null;
+  rating?: number;
+}
+
+export interface ContactUpdate {
+  notes?: string | null;
+  rating?: number | null;
+}
+
+/** Список контактов текущего фотографа. */
+export async function getContacts(): Promise<Contact[]> {
+  const { data } = await api.get<Contact[]>("/contacts");
+  return data;
+}
+
+/** Создаёт контакт. */
+export async function createContact(data: ContactCreate): Promise<Contact> {
+  const { data: created } = await api.post<Contact>("/contacts", data);
+  return created;
+}
+
+/** Обновляет notes/rating контакта. */
+export async function updateContact(id: number, data: ContactUpdate): Promise<Contact> {
+  const { data: updated } = await api.patch<Contact>(`/contacts/${id}`, data);
+  return updated;
+}
+
+/** Удаляет контакт. */
+export async function deleteContact(id: number): Promise<void> {
+  await api.delete(`/contacts/${id}`);
+}
+
+// ---------------------------------------------------------------------------
+// Поиск свободных окон и заявки
+// ---------------------------------------------------------------------------
+
+export interface FreeSlot {
+  target_id: number;
+  date: string;
+}
+
+export interface Booking {
+  id: number;
+  photographer_id: number;
+  target_id: number;
+  date: string;
+  status: "pending" | "confirmed" | "rejected" | "cancelled";
+  created_at: string;
+}
+
+/** Ищет свободные цели (площадки/специалисты) на дату. */
+export async function searchAvailability(date: string): Promise<FreeSlot[]> {
+  const { data } = await api.get<FreeSlot[]>("/availability/search", { params: { date } });
+  return data;
+}
+
+/** Создаёт заявку (резервирует слот) на дату к target. */
+export async function createBooking(target_id: number, date: string): Promise<Booking> {
+  const { data } = await api.post<Booking>("/bookings", { target_id, date });
+  return data;
+}
+
 /** Человекочитаемое сообщение об ошибке из ответа axios. */
 export function extractError(err: unknown): string {
   if (axios.isAxiosError(err)) {
