@@ -20,7 +20,7 @@ dayjs.locale("ru");
 const localizer = dayjsLocalizer(dayjs);
 
 const inputClass =
-  "rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500";
+  "rounded border border-gray-200 bg-white px-3 py-2 focus:outline-none focus:ring-1 focus:ring-gray-900 focus:border-gray-900";
 
 /** Рабочие часы по умолчанию для сетки недели (включительно start, исключительно end). */
 const WORK_START_HOUR = 9;
@@ -258,12 +258,15 @@ export default function ProfileSettings({ userId }: Props) {
     setOffNote("");
   }
 
-  /** Стиль события: выходные — красные, закрытые часы — серые. */
+  /** Стиль события: монохром — выходные чуть темнее, закрытые часы светлее. */
   function eventPropGetter(event: CalEvent) {
+    const isHoliday = event.kind === "exception";
     const style: React.CSSProperties = {
-      backgroundColor: event.kind === "exception" ? "#ef4444" : "#9ca3af",
+      backgroundColor: isHoliday ? "#e5e7eb" : "#f3f4f6",
       border: "none",
-      color: "#fff",
+      borderLeft: `2px solid ${isHoliday ? "#111111" : "#9ca3af"}`,
+      borderRadius: "0.25rem",
+      color: "#111111",
       fontSize: "0.75rem",
     };
     return { style };
@@ -336,7 +339,7 @@ export default function ProfileSettings({ userId }: Props) {
           <button
             type="submit"
             disabled={productsBusy}
-            className="rounded bg-blue-600 text-white py-2 font-medium hover:bg-blue-700 disabled:opacity-50"
+            className="rounded bg-gray-900 text-white py-2 font-medium hover:bg-black disabled:opacity-50"
           >
             {productsBusy ? "…" : "Добавить продукт"}
           </button>
@@ -360,15 +363,16 @@ export default function ProfileSettings({ userId }: Props) {
       </section>
 
       {/* Календарь (react-big-calendar): месяц — выходные, неделя — закрытые часы */}
-      <section className="rounded-xl bg-white shadow p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
-          <h2 className="text-lg font-semibold text-gray-900">Календарь</h2>
-          <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden">
+      <section className="rounded-xl border border-gray-200 bg-white shadow-sm p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden">
             <button
               type="button"
               onClick={() => setView("month")}
-              className={`px-4 py-1.5 text-sm font-medium ${
-                view === "month" ? "bg-blue-600 text-white" : "bg-white text-gray-700 hover:bg-gray-50"
+              className={`px-4 py-1.5 text-sm ${
+                view === "month"
+                  ? "bg-white font-semibold text-gray-900"
+                  : "bg-white font-medium text-gray-500 hover:bg-gray-50"
               }`}
             >
               Месяц
@@ -376,8 +380,10 @@ export default function ProfileSettings({ userId }: Props) {
             <button
               type="button"
               onClick={() => setView("week")}
-              className={`px-4 py-1.5 text-sm font-medium border-l border-gray-300 ${
-                view === "week" ? "bg-blue-600 text-white" : "bg-white text-gray-700 hover:bg-gray-50"
+              className={`px-4 py-1.5 text-sm border-l border-gray-200 ${
+                view === "week"
+                  ? "bg-white font-semibold text-gray-900"
+                  : "bg-white font-medium text-gray-500 hover:bg-gray-50"
               }`}
             >
               Неделя
@@ -386,7 +392,7 @@ export default function ProfileSettings({ userId }: Props) {
         </div>
         <p className="text-sm text-gray-500 mb-4">
           {view === "month"
-            ? "Клик по дню — сделать его выходным (весь день, красный)."
+            ? "Клик по дню — сделать его выходным (весь день)."
             : `Протяните мышью по часам (${WORK_START_HOUR}:00–${WORK_END_HOUR}:00) — откроется окно с названием, все выделенные часы станут занятыми.`}
         </p>
 
@@ -426,11 +432,11 @@ export default function ProfileSettings({ userId }: Props) {
 
         <div className="flex flex-wrap items-center gap-4 mt-4 text-xs text-gray-600">
           <span className="flex items-center gap-1">
-            <span className="inline-block h-3 w-3 rounded bg-red-500" />
+            <span className="inline-block h-3 w-3 rounded bg-gray-200 border-l-2 border-gray-900" />
             выходной (весь день)
           </span>
           <span className="flex items-center gap-1">
-            <span className="inline-block h-3 w-3 rounded bg-gray-400" />
+            <span className="inline-block h-3 w-3 rounded bg-gray-100 border-l-2 border-gray-400" />
             занятый час (с названием)
           </span>
         </div>
@@ -471,7 +477,7 @@ export default function ProfileSettings({ userId }: Props) {
               <button
                 type="submit"
                 disabled={calendarBusy}
-                className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                className="rounded bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-black disabled:opacity-50"
               >
                 {calendarBusy ? "Сохранение…" : "Сохранить"}
               </button>

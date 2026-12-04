@@ -152,7 +152,7 @@ export default function Search() {
   }
 
   return (
-    <section className="rounded-xl bg-white shadow p-6">
+    <section className="rounded-xl border border-gray-200 bg-white shadow-sm p-6">
       <h2 className="text-lg font-semibold text-gray-900 mb-4">Поиск свободных</h2>
 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
@@ -161,7 +161,7 @@ export default function Search() {
           <select
             value={productId}
             onChange={(e) => setProductId(e.target.value ? Number(e.target.value) : "")}
-            className="rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="rounded border border-gray-200 bg-white px-3 py-2 focus:outline-none focus:ring-1 focus:ring-gray-900 focus:border-gray-900"
           >
             <option value="">— выберите —</option>
             {products.map((p) => (
@@ -178,7 +178,7 @@ export default function Search() {
             type="date"
             value={date}
             onChange={(e) => setDate(e.target.value)}
-            className="rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="rounded border border-gray-200 bg-white px-3 py-2 focus:outline-none focus:ring-1 focus:ring-gray-900 focus:border-gray-900"
           />
         </label>
 
@@ -187,7 +187,7 @@ export default function Search() {
           <select
             value={startHour}
             onChange={(e) => setStartHour(Number(e.target.value))}
-            className="rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="rounded border border-gray-200 bg-white px-3 py-2 focus:outline-none focus:ring-1 focus:ring-gray-900 focus:border-gray-900"
           >
             {HOURS.map((h) => (
               <option key={h} value={h}>
@@ -227,7 +227,7 @@ export default function Search() {
               step={0.5}
               value={manualDuration}
               onChange={(e) => setManualDuration(e.target.value)}
-              className="w-24 rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-24 rounded border border-gray-200 bg-white px-3 py-2 focus:outline-none focus:ring-1 focus:ring-gray-900 focus:border-gray-900"
             />
           </label>
         )}
@@ -236,7 +236,7 @@ export default function Search() {
       <button
         onClick={onSearch}
         disabled={!canSearch || loading}
-        className="rounded bg-blue-600 text-white px-4 py-2 font-medium hover:bg-blue-700 disabled:opacity-50 mb-5"
+        className="rounded bg-gray-900 text-white px-4 py-2 font-medium hover:bg-black disabled:opacity-50 mb-5"
       >
         {loading ? "Поиск…" : "Найти"}
       </button>
@@ -266,7 +266,7 @@ export default function Search() {
                 <button
                   onClick={() => onBook(r.target_id)}
                   disabled={bookingId === r.target_id}
-                  className="rounded border border-blue-600 text-blue-600 px-3 py-1 text-sm hover:bg-blue-50 disabled:opacity-50"
+                  className="rounded border border-gray-900 text-gray-900 px-3 py-1 text-sm hover:bg-gray-100 disabled:opacity-50"
                 >
                   {bookingId === r.target_id ? "…" : "Забронировать"}
                 </button>
@@ -291,7 +291,7 @@ export default function Search() {
               {(b.status === "pending" || b.status === "confirmed") && (
                 <button
                   onClick={() => onCancel(b.id)}
-                  className="rounded border border-red-500 text-red-600 px-3 py-1 text-sm hover:bg-red-50"
+                  className="rounded border border-gray-300 text-gray-700 px-3 py-1 text-sm hover:bg-gray-100"
                 >
                   Отменить
                 </button>
