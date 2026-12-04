@@ -194,7 +194,7 @@ class ProductCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=200)
-    duration_hours: float = Field(gt=0, le=24)
+    duration_hours: float = Field(gt=0)
 
 
 class ProductOut(BaseModel):
@@ -355,7 +355,7 @@ class SearchRequest(BaseModel):
     product_id: int = Field(gt=0)
     date: date
     start_hour: int = Field(ge=0, le=23)
-    duration_hours: float | None = Field(default=None, gt=0, le=24)
+    duration_hours: float | None = Field(default=None, gt=0)
 
 
 class BookingCreate(BaseModel):

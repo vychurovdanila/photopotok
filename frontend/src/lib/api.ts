@@ -131,7 +131,7 @@ export async function deleteContact(id: number): Promise<void> {
 export interface FreeSlot {
   target_id: number;
   date: string;
-  role: "venue" | "specialist";
+  role: "venue" | "specialist" | "photographer";
   name: string;
 }
 
@@ -412,12 +412,6 @@ export async function closeSlotsBulk(payload: SlotsOffBulkCreate): Promise<OffSl
     note: payload.note ?? null,
   };
   const { data } = await api.post<OffSlotResult[]>("/availability/slots/off/bulk", body);
-  return data;
-}
-
-/** Генерирует слоты по продуктам, графику и исключениям: POST /availability/slots/generate. */
-export async function generateSlots(): Promise<unknown> {
-  const { data } = await api.post<unknown>("/availability/slots/generate");
   return data;
 }
 

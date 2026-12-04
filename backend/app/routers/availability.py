@@ -10,21 +10,23 @@
 - POST /availability/exceptions               — задать исключение на дату;
 - GET  /availability/exceptions               — список выходных (исключений) владельца;
 - GET  /availability/slots/me                 — слоты владельца на 30 дней вперёд;
-- POST /availability/slots/off                — закрыть конкретный час для брони (status="off");
-- POST /availability/slots/generate           — СЛУЖЕБНЫЙ (dev): сгенерировать слоты;
-- GET  /availability/search                   — поиск свободных целей (упрощённо);
+- POST /availability/slots/off                — отметить час как занятый (status="off");
+- GET  /availability/search                   — поиск свободных целей (слоты = занятость);
 - GET  /availability/users/{user_id}          — публичный вид слотов пользователя.
 
-Весь роутер закрыт get_current_user, КРОМЕ служебного /slots/generate (dev, без auth).
+Весь роутер закрыт get_current_user.
 Правило «владелец календаря — только venue/specialist» проверяется на уровне эндпоинта.
+
+Модель доступности: слоты означают ЗАНЯТОСТЬ. Если у пользователя нет слотов
+на дату — он полностью свободен. Занятыми считаются слоты со статусом
+booked/off; статус free занятостью не является (историческое заполнение).
 """
 from __future__ import annotations
 
-import math
 from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -144,8 +146,8 @@ def create_product(
 ) -> Product:
     """Создаёт услугу владельца (venue/specialist/photographer). owner_id — из токена.
 
-    После создания услуги слоты владельца пересобираются автоматически
-    (чтобы изменения длительности/набора услуг сразу отражались в календаре).
+    Слоты не генерируются: в новой модели доступности отсутствие слотов означает,
+    что владелец полностью свободен. Занятость задаётся вручную.
     """
     _require_calendar_owner(current_user)
 
@@ -157,9 +159,6 @@ def create_product(
     db.add(product)
     db.commit()
     db.refresh(product)
-    # Автогенерация: создаём недостающие слоты по текущему расписанию владельца.
-    _generate_slots_for_owner(db, current_user.id)
-    db.commit()
     return product
 
 
@@ -191,7 +190,9 @@ def set_schedule(
     """Задаёт рабочее расписание владельца (дни недели + часы).
 
     Перезаписывает прежнее расписание: старые записи удаляются, новые создаются.
-    owner_id берётся из токена. После сохранения слоты генерируются автоматически.
+    owner_id берётся из токена. Слоты НЕ генерируются: в новой модели
+    доступности расписание носит информационный характер, а занятость задаётся
+    вручную и отсутствие слотов означает полную свободу.
     """
     _require_calendar_owner(current_user)
 
@@ -206,10 +207,7 @@ def set_schedule(
             )
         )
     db.commit()
-    # Автогенерация: собираем слоты по новому расписанию (дубликаты не создаются).
-    created = _generate_slots_for_owner(db, current_user.id)
-    db.commit()
-    return {"owner_id": current_user.id, "saved": len(payload), "slots_created": created}
+    return {"owner_id": current_user.id, "saved": len(payload)}
 
 
 @router.post("/exceptions", status_code=status.HTTP_201_CREATED)
@@ -279,123 +277,6 @@ def _naive_utc(dt: datetime) -> datetime:
     if dt.tzinfo is not None:
         dt = dt.astimezone(timezone.utc).replace(tzinfo=None)
     return dt
-
-
-def _slot_status_for_day(db: Session, owner_id: int, day: date) -> AvailabilityStatus | None:
-    """Определяет статус слотов на день с учётом исключений.
-
-    Возвращает:
-    - None, если день рабочий (генерируем часы по WorkSchedule);
-    - AvailabilityStatus.off, если на день есть ScheduleException(is_full_day=True).
-    """
-    exception = db.scalar(
-        select(ScheduleException).where(
-            ScheduleException.owner_id == owner_id,
-            ScheduleException.date == day,
-        )
-    )
-    if exception is not None and exception.is_full_day:
-        return AvailabilityStatus.off
-    return None
-
-
-def _generate_slots_for_owner(db: Session, owner_id: int) -> int:
-    """Генерирует часовые слоты одного владельца на 30 дней вперёд.
-
-    Логика:
-    - берём WorkSchedule владельца (дни недели + часы);
-    - цикл по дням от сегодня до +30 дней;
-    - если на день есть ScheduleException(is_full_day=True) — один слот
-      00:00..23:59 со статусом "off";
-    - если день рабочий (совпал day_of_week) — слоты по 1 часу (start_hour..end_hour);
-    - уже существующие слоты (по start_time) пропускаются.
-
-    Возвращает число созданных слотов.
-    """
-    today = datetime.now(timezone.utc).date()
-    last_day = today + timedelta(days=_GENERATE_DAYS)
-
-    schedules = list(
-        db.scalars(select(WorkSchedule).where(WorkSchedule.owner_id == owner_id)).all()
-    )
-    # day_of_week -> список окон расписания.
-    by_weekday: dict[int, list[WorkSchedule]] = {}
-    for sched in schedules:
-        by_weekday.setdefault(sched.day_of_week, []).append(sched)
-
-    # Уже существующие слоты владельца (по start_time), чтобы не дублировать.
-    # SQLite отдаёт naive datetime, поэтому нормализуем ключ к naive-UTC.
-    existing_starts = {
-        _naive_utc(stored)
-        for stored in db.scalars(
-            select(AvailabilitySlot.start_time).where(
-                AvailabilitySlot.owner_id == owner_id,
-            )
-        ).all()
-    }
-
-    created = 0
-    day = today
-    while day <= last_day:
-        status_override = _slot_status_for_day(db, owner_id, day)
-        if status_override is AvailabilityStatus.off:
-            # Нерабочий день: один слот на весь день.
-            start_dt = datetime.combine(day, time(0, 0), tzinfo=timezone.utc)
-            end_dt = datetime.combine(day, time(23, 59), tzinfo=timezone.utc)
-            start_key = _naive_utc(start_dt)
-            if start_key not in existing_starts:
-                db.add(
-                    AvailabilitySlot(
-                        owner_id=owner_id,
-                        start_time=start_dt,
-                        end_time=end_dt,
-                        status=AvailabilityStatus.off,
-                    )
-                )
-                existing_starts.add(start_key)
-                created += 1
-        else:
-            for sched in by_weekday.get(day.weekday(), []):
-                hour = sched.start_hour
-                while hour < sched.end_hour:
-                    start_dt = datetime.combine(day, time(hour, 0), tzinfo=timezone.utc)
-                    end_dt = datetime.combine(day, time(hour + 1, 0), tzinfo=timezone.utc)
-                    start_key = _naive_utc(start_dt)
-                    if start_key not in existing_starts:
-                        db.add(
-                            AvailabilitySlot(
-                                owner_id=owner_id,
-                                start_time=start_dt,
-                                end_time=end_dt,
-                                status=AvailabilityStatus.free,
-                            )
-                        )
-                        existing_starts.add(start_key)
-                        created += 1
-                    hour += 1
-        day += timedelta(days=1)
-    return created
-
-
-# Служебный роутер БЕЗ авторизации (dev-удобство: прогреть слоты всех владельцев).
-service_router = APIRouter(prefix="/availability", tags=["availability-dev"])
-
-
-@service_router.post("/slots/generate", status_code=status.HTTP_200_OK)
-def generate_slots(db: Session = Depends(get_db)) -> dict:
-    """СЛУЖЕБНЫЙ (dev, без авторизации): генерирует слоты для всех venue/specialist.
-
-    Проходит по всем пользователям ролей venue/specialist и создаёт их часовые
-    слоты на 30 дней вперёд по их WorkSchedule/ScheduleException.
-    """
-    owners = db.scalars(select(User).where(User.role.in_(_CALENDAR_ROLES))).all()
-    total_created = 0
-    processed = 0
-    for owner in owners:
-        total_created += _generate_slots_for_owner(db, owner.id)
-        processed += 1
-    db.commit()
-    return {"owners": processed, "created": total_created}
 
 
 @router.get("/slots/me", response_model=list[SlotOut])
@@ -543,11 +424,11 @@ def search_free_slots(
         None, gt=0, description="id услуги (Product). Необязателен, если задан duration_hours."
     ),
     duration_hours: float | None = Query(
-        None, gt=0, le=24, description="Ручная длительность в часах (иначе из продукта)."
+        None, gt=0, description="Ручная длительность в часах (иначе из продукта)."
     ),
     db: Session = Depends(get_db),
 ) -> list[FreeSlotOut]:
-    """Публичный поиск непрерывного свободного интервала.
+    """Публичный поиск свободных целей под непрерывный интервал.
 
     Два режима:
     - product_id задан: ищем среди владельцев этого продукта. Длительность —
@@ -558,9 +439,11 @@ def search_free_slots(
     Интервал — [start_time, end_time), где start_time = date + start_hour,
     end_time = start_time + effective_hours.
 
-    Цель подходит, если:
-    - в интервале ровно required_slots слотов (без «дыр») и все они free
-      с booking_id IS NULL.
+    Слоты означают ЗАНЯТОСТЬ. Цель подходит (свободна), если:
+    - у неё НЕТ занятых слотов, пересекающих интервал. Занятым считается слот
+      со статусом booked/off или с привязанной бронью (booking_id);
+    - слоты со статусом free занятостью НЕ считаются.
+    У цели может вовсе не быть слотов — тогда она полностью свободна.
     Возвращает target_id + role + name (часть email до @).
     """
     requested_product: Product | None = None
@@ -580,9 +463,6 @@ def search_free_slots(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Укажите product_id или duration_hours",
         )
-
-    # Число часовых слотов, которое должен покрыть непрерывный интервал.
-    required_slots = max(1, math.ceil(effective_hours))
 
     start_time = datetime.combine(date_, time(hour=start_hour), tzinfo=timezone.utc)
     end_time = start_time + timedelta(hours=effective_hours)
@@ -617,18 +497,22 @@ def search_free_slots(
         ):
             continue
 
-        free_slots = db.scalars(
-            select(AvailabilitySlot).where(
+        # Есть ли у цели занятость, пересекающая запрошенный интервал.
+        busy_conflict = db.scalar(
+            select(AvailabilitySlot.id).where(
                 AvailabilitySlot.owner_id == owner_id,
-                AvailabilitySlot.start_time >= start_time,
                 AvailabilitySlot.start_time < end_time,
-                AvailabilitySlot.status == AvailabilityStatus.free,
-                AvailabilitySlot.booking_id.is_(None),
-            )
-        ).all()
-
-        # Непрерывность: покрыто ровно требуемое число часовых слотов без пропусков.
-        if len(free_slots) != required_slots:
+                AvailabilitySlot.end_time > start_time,
+                or_(
+                    AvailabilitySlot.status.in_(
+                        (AvailabilityStatus.booked, AvailabilityStatus.off)
+                    ),
+                    AvailabilitySlot.booking_id.is_not(None),
+                ),
+            ).limit(1)
+        )
+        if busy_conflict is not None:
+            # Интервал пересекается с занятостью — цель недоступна.
             continue
 
         result.append(

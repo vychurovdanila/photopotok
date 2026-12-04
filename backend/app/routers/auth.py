@@ -20,8 +20,9 @@ from app.security import (
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 # Статус, назначаемый сервером по роли. Клиент не может его задать.
+# Все роли требуют аппрува админа: сервер ставит pending при регистрации.
 _ROLE_DEFAULT_STATUS: dict[UserRole, UserStatus] = {
-    UserRole.photographer: UserStatus.approved,
+    UserRole.photographer: UserStatus.pending,
     UserRole.specialist: UserStatus.pending,
     UserRole.venue: UserStatus.pending,
 }
@@ -51,8 +52,8 @@ def _invalid_credentials() -> HTTPException:
 def register(payload: UserRegister, db: Session = Depends(get_db)) -> User:
     """Регистрация пользователя.
 
-    Статус назначает СЕРВЕР по роли:
-    photographer -> approved, specialist/venue -> pending.
+    Статус назначает СЕРВЕР по роли: все роли (photographer/specialist/venue)
+    получают pending и требуют аппрува админа.
     Роль admin через регистрацию недоступна (self-elevation запрещён).
     """
     if payload.role not in _ROLE_DEFAULT_STATUS:

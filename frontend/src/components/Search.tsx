@@ -274,7 +274,7 @@ export default function Search() {
                 className="flex items-center justify-between rounded-lg bg-gray-50 border border-gray-200 px-4 py-2"
               >
                 <span className="text-gray-800">
-                  {r.role === "venue" ? "Площадка" : "Специалист"} {r.name} #{r.target_id}
+                  {r.role === "venue" ? "Площадка" : r.role === "photographer" ? "Фотограф" : "Специалист"} {r.name} #{r.target_id}
                 </span>
                 <button
                   onClick={() => onBook(r.target_id)}
