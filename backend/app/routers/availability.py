@@ -8,7 +8,9 @@
 - GET  /availability/products/{user_id}       — список услуг пользователя (публично);
 - POST /availability/schedule                 — задать рабочее расписание (дни недели);
 - POST /availability/exceptions               — задать исключение на дату;
+- GET  /availability/exceptions               — список выходных (исключений) владельца;
 - GET  /availability/slots/me                 — слоты владельца на 30 дней вперёд;
+- POST /availability/slots/off                — закрыть конкретный час для брони (status="off");
 - POST /availability/slots/generate           — СЛУЖЕБНЫЙ (dev): сгенерировать слоты;
 - GET  /availability/search                   — поиск свободных целей (упрощённо);
 - GET  /availability/users/{user_id}          — публичный вид слотов пользователя.
@@ -39,9 +41,11 @@ from app.models import (
 from app.schemas import (
     ExceptionCreate,
     FreeSlotOut,
+    OffSlotCreate,
     ProductCreate,
     ProductOut,
     ScheduleCreate,
+    ScheduleExceptionOut,
     SlotOut,
     SlotsRangeQuery,
 )
@@ -238,6 +242,31 @@ def create_exception(
     return {"owner_id": current_user.id, "date": payload.date, "is_full_day": payload.is_full_day}
 
 
+@router.get("/exceptions", response_model=list[ScheduleExceptionOut])
+def list_exceptions(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[ScheduleException]:
+    """Список исключений (выходных) владельца календаря.
+
+    Используется фронтендом для отображения выходных в календаре.
+    owner_id берётся из токена. Возвращаются только будущие и текущие даты,
+    отсортированные по возрастанию.
+    """
+    _require_calendar_owner(current_user)
+
+    today = datetime.now(timezone.utc).date()
+    stmt = (
+        select(ScheduleException)
+        .where(
+            ScheduleException.owner_id == current_user.id,
+            ScheduleException.date >= today,
+        )
+        .order_by(ScheduleException.date.asc())
+    )
+    return list(db.scalars(stmt).all())
+
+
 # ---------------------------------------------------------------------------
 # Генерация и чтение часовых слотов
 # ---------------------------------------------------------------------------
@@ -391,6 +420,58 @@ def list_my_slots(
         .order_by(AvailabilitySlot.start_time.asc())
     )
     return list(db.scalars(stmt).all())
+
+
+@router.post("/slots/off", response_model=SlotOut, status_code=status.HTTP_201_CREATED)
+def close_slot_for_booking(
+    payload: OffSlotCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> AvailabilitySlot:
+    """Закрывает конкретный час на дату для бронирования (status="off").
+
+    Используется календарём (режим «Неделя»): клик по часу создаёт/помечает
+    слот как недоступный для заявок. Если слот на этот час уже существует,
+    он переводится в статус "off" (кроме уже забронированных). owner_id — из токена.
+    """
+    _require_calendar_owner(current_user)
+
+    start_dt = datetime.combine(payload.date, time(payload.hour, 0), tzinfo=timezone.utc)
+    end_dt = start_dt + timedelta(hours=1)
+    start_key = _naive_utc(start_dt)
+
+    # Ищем существующий слот этого часа (по start_time).
+    existing = None
+    for slot in db.scalars(
+        select(AvailabilitySlot).where(AvailabilitySlot.owner_id == current_user.id)
+    ).all():
+        if _naive_utc(slot.start_time) == start_key:
+            existing = slot
+            break
+
+    if existing is None:
+        slot = AvailabilitySlot(
+            owner_id=current_user.id,
+            start_time=start_dt,
+            end_time=end_dt,
+            status=AvailabilityStatus.off,
+        )
+        db.add(slot)
+        db.commit()
+        db.refresh(slot)
+        return slot
+
+    # Забронированный слот закрывать нельзя.
+    if existing.status == AvailabilityStatus.booked or existing.booking_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Слот уже забронирован и не может быть закрыт",
+        )
+
+    existing.status = AvailabilityStatus.off
+    db.commit()
+    db.refresh(existing)
+    return existing
 
 
 @public_router.get("/search", response_model=list[FreeSlotOut])

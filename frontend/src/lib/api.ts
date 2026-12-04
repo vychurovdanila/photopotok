@@ -231,9 +231,17 @@ export interface SlotUpsert {
   note?: string | null;
 }
 
+/** Слот владельца из GET /availability/slots/me (реальный контракт бэкенда SlotOut). */
+export interface OwnerSlot {
+  id: number;
+  start_time: string;
+  end_time: string;
+  status: "free" | "booked" | "off";
+}
+
 /** Свои слоты за период (владельца из токена): GET /availability/slots/me. */
-export async function getMySlots(from_date: string, to_date: string): Promise<Slot[]> {
-  const { data } = await api.get<Slot[]>("/availability/slots/me", {
+export async function getMySlots(from_date: string, to_date: string): Promise<OwnerSlot[]> {
+  const { data } = await api.get<OwnerSlot[]>("/availability/slots/me", {
     params: { from_date, to_date },
   });
   return data;
@@ -307,15 +315,73 @@ export async function createProduct(payload: ProductCreate): Promise<Product> {
   return data;
 }
 
-/** Перезаписывает график работы целиком: PUT /availability/schedule. */
-export async function setSchedule(payload: ScheduleCreate[]): Promise<Schedule[]> {
-  const { data } = await api.put<Schedule[]>("/availability/schedule", payload);
+/** Результат сохранения графика: POST /availability/schedule. */
+export interface ScheduleSaveResult {
+  owner_id: number;
+  saved: number;
+  slots_created: number;
+}
+
+/** Перезаписывает график работы целиком: POST /availability/schedule. */
+export async function setSchedule(payload: ScheduleCreate[]): Promise<ScheduleSaveResult> {
+  const { data } = await api.post<ScheduleSaveResult>("/availability/schedule", payload);
   return data;
 }
 
-/** Добавляет исключение (выходной): POST /availability/exceptions. */
+/** Приводит дату (Date | "YYYY-MM-DD" | ISO-строка) к виду "YYYY-MM-DD". */
+export function toDateString(value: string | Date): string {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return value;
+  }
+  return new Date(value).toISOString().split("T")[0];
+}
+
+/** Добавляет исключение (выходной): POST /availability/exceptions.
+ *
+ * Дата всегда отправляется как "YYYY-MM-DD" (требование бэкенда).
+ */
 export async function createException(payload: ExceptionCreate): Promise<Exception> {
-  const { data } = await api.post<Exception>("/availability/exceptions", payload);
+  const body: ExceptionCreate = {
+    date: toDateString(payload.date),
+    is_full_day: payload.is_full_day,
+  };
+  const { data } = await api.post<Exception>("/availability/exceptions", body);
+  return data;
+}
+
+/** Список выходных (исключений) текущего владельца: GET /availability/exceptions.
+ *
+ * Бэкенд отдаёт исключения от сегодняшней даты и позже (по возрастанию даты).
+ */
+export async function getExceptions(): Promise<Exception[]> {
+  const { data } = await api.get<Exception[]>("/availability/exceptions");
+  return data;
+}
+
+/** Тело POST /availability/slots/off — закрыть конкретный час для брони. */
+export interface OffSlotCreate {
+  date: string;
+  hour: number;
+}
+
+/** Слот календаря владельца (ответ POST /availability/slots/off). */
+export interface OffSlotResult {
+  id: number;
+  start_time: string;
+  end_time: string;
+  status: "free" | "booked" | "off";
+}
+
+/** Закрывает конкретный час для бронирования (status="off").
+ *
+ * Используется календарём (режим «Неделя»). Дата нормализуется к "YYYY-MM-DD".
+ */
+export async function closeSlot(payload: OffSlotCreate): Promise<OffSlotResult> {
+  const body: OffSlotCreate = {
+    date: toDateString(payload.date),
+    hour: payload.hour,
+  };
+  const { data } = await api.post<OffSlotResult>("/availability/slots/off", body);
   return data;
 }
 

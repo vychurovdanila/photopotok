@@ -1,29 +1,48 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { Calendar, dayjsLocalizer, SlotInfo, View } from "react-big-calendar";
+import dayjs from "dayjs";
+import "dayjs/locale/ru";
+import "react-big-calendar/lib/css/react-big-calendar.css";
 import {
+  closeSlot,
   createException,
   createProduct,
   extractError,
+  getExceptions,
+  getMySlots,
   getProducts,
   Product,
-  ScheduleCreate,
-  setSchedule,
 } from "../lib/api";
 
-const DAY_LABELS = [
-  "Понедельник",
-  "Вторник",
-  "Среда",
-  "Четверг",
-  "Пятница",
-  "Суббота",
-  "Воскресенье",
-];
+dayjs.locale("ru");
 
-/** Часы 0..23 для селектов графика. */
-const HOURS = Array.from({ length: 24 }, (_, h) => h);
+/** Локалайзер react-big-calendar на основе dayjs (локаль ru). */
+const localizer = dayjsLocalizer(dayjs);
 
 const inputClass =
   "rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500";
+
+/** Рабочие часы по умолчанию для сетки недели (включительно start, исключительно end). */
+const WORK_START_HOUR = 9;
+const WORK_END_HOUR = 18;
+
+/** Локальная дата (без сдвига UTC) в формате YYYY-MM-DD. */
+function localIso(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/** Событие календаря react-big-calendar. */
+interface CalEvent {
+  title: string;
+  start: Date;
+  end: Date;
+  allDay: boolean;
+  /** Тип события: выходной (весь день) или закрытый час. */
+  kind: "exception" | "off";
+}
 
 interface Props {
   userId: number;
@@ -31,8 +50,10 @@ interface Props {
 
 /**
  * Настройки специалиста/площадки/фотографа:
- * продукты (услуги), недельный график и исключения (выходные),
- * а также генерация слотов по этим правилам.
+ * продукты (услуги) и календарь (react-big-calendar).
+ *
+ * Режим «Месяц»: клик по дню создаёт выходной на весь день (исключение).
+ * Режим «Неделя»: клик по часу закрывает его для бронирования (слот status="off").
  */
 export default function ProfileSettings({ userId }: Props) {
   const [error, setError] = useState<string | null>(null);
@@ -44,20 +65,16 @@ export default function ProfileSettings({ userId }: Props) {
   const [duration, setDuration] = useState("1");
   const [productsBusy, setProductsBusy] = useState(false);
 
-  // --- График ---------------------------------------------------------------
-  const [schedule, setScheduleRules] = useState<ScheduleCreate[]>([]);
-  const [dayOfWeek, setDayOfWeek] = useState(0);
-  const [startHour, setStartHour] = useState(9);
-  const [endHour, setEndHour] = useState(18);
-  const [scheduleBusy, setScheduleBusy] = useState(false);
-  /** Чекбокс «Применить ко всем рабочим дням (Пн-Пт)» при добавлении правила. */
-  const [applyToWeekdays, setApplyToWeekdays] = useState(false);
-
-  // --- Исключения -----------------------------------------------------------
-  const [exceptionDate, setExceptionDate] = useState("");
-  const [isFullDay, setIsFullDay] = useState(true);
+  // --- Календарь (react-big-calendar) --------------------------------------
+  /** Текущий вид календаря: месяц или неделя. */
+  const [view, setView] = useState<View>("month");
+  /** Дата, вокруг которой строится текущее представление календаря. */
+  const [cursorDate, setCursorDate] = useState(() => new Date());
+  /** Выходные (исключения). Любой выходной = весь день. */
   const [exceptions, setExceptions] = useState<{ date: string; is_full_day: boolean }[]>([]);
-  const [exceptionsBusy, setExceptionsBusy] = useState(false);
+  /** Закрытые часы (слоты со статусом "off"): ключ — "YYYY-MM-DDTHH". */
+  const [offSlots, setOffSlots] = useState<Set<string>>(new Set());
+  const [calendarBusy, setCalendarBusy] = useState(false);
 
   const loadProducts = useCallback(() => {
     getProducts(userId)
@@ -68,6 +85,119 @@ export default function ProfileSettings({ userId }: Props) {
   useEffect(() => {
     loadProducts();
   }, [loadProducts]);
+
+  /** Загружает выходные и закрытые часы для календаря. */
+  const loadCalendar = useCallback(() => {
+    getExceptions()
+      .then(setExceptions)
+      .catch((err) => setError(extractError(err)));
+    // Слоты владельца за 30 дней вперёд: из них берём только status="off".
+    const from = localIso(new Date());
+    const to = localIso(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000));
+    getMySlots(from, to)
+      .then((slots) => {
+        const keys = new Set<string>();
+        for (const s of slots) {
+          if (s.status !== "off") continue;
+          const d = new Date(s.start_time);
+          const hour = String(d.getHours()).padStart(2, "0");
+          keys.add(`${localIso(d)}T${hour}`);
+        }
+        setOffSlots(keys);
+      })
+      .catch((err) => setError(extractError(err)));
+  }, []);
+
+  useEffect(() => {
+    loadCalendar();
+  }, [loadCalendar]);
+
+  /** Множество дат, помеченных как «выходной» (весь день). */
+  const busyDates = useMemo(
+    () => new Set(exceptions.filter((x) => x.is_full_day).map((x) => x.date)),
+    [exceptions],
+  );
+
+  /** События для react-big-calendar: выходные (allDay) + закрытые часы. */
+  const events = useMemo<CalEvent[]>(() => {
+    const list: CalEvent[] = [];
+    for (const ex of exceptions) {
+      if (!ex.is_full_day) continue;
+      const start = new Date(`${ex.date}T00:00:00`);
+      const end = new Date(`${ex.date}T23:59:59`);
+      list.push({ title: "Выходной", start, end, allDay: true, kind: "exception" });
+    }
+    for (const key of offSlots) {
+      const [date, hour] = key.split("T");
+      const start = new Date(`${date}T${hour}:00:00`);
+      const end = new Date(start.getTime() + 60 * 60 * 1000);
+      list.push({ title: "Закрыто", start, end, allDay: false, kind: "off" });
+    }
+    return list;
+  }, [exceptions, offSlots]);
+
+  /** Клик по пустому слоту календаря.
+   *
+   * - Month: создаёт исключение на весь день (выходной).
+   * - Week: закрывает конкретный час (status="off").
+   */
+  async function onSelectSlot(slotInfo: SlotInfo) {
+    resetMessages();
+    // В режиме месяца — выходной на весь день.
+    if (view === "month") {
+      const iso = localIso(slotInfo.start);
+      if (busyDates.has(iso)) {
+        // Бэкенд не поддерживает удаление исключения: снимаем только локально.
+        setExceptions((prev) => prev.filter((x) => x.date !== iso));
+        setMessage(`Выходной ${iso} снят (локально)`);
+        return;
+      }
+      setCalendarBusy(true);
+      try {
+        await createException({ date: iso, is_full_day: true });
+        setExceptions((prev) => {
+          const rest = prev.filter((x) => x.date !== iso);
+          return [...rest, { date: iso, is_full_day: true }];
+        });
+        setMessage(`Выходной ${iso} добавлен`);
+      } catch (err) {
+        setError(extractError(err));
+      } finally {
+        setCalendarBusy(false);
+      }
+      return;
+    }
+
+    // Режим недели: закрываем конкретный час.
+    const iso = localIso(slotInfo.start);
+    const hour = slotInfo.start.getHours();
+    const key = `${iso}T${String(hour).padStart(2, "0")}`;
+    if (offSlots.has(key)) {
+      setMessage(`Час ${String(hour).padStart(2, "0")}:00 уже закрыт`);
+      return;
+    }
+    setCalendarBusy(true);
+    try {
+      await closeSlot({ date: iso, hour });
+      setOffSlots((prev) => new Set(prev).add(key));
+      setMessage(`Час ${iso} ${String(hour).padStart(2, "0")}:00 закрыт для брони`);
+    } catch (err) {
+      setError(extractError(err));
+    } finally {
+      setCalendarBusy(false);
+    }
+  }
+
+  /** Стиль события: выходные — красные, закрытые часы — серые. */
+  function eventPropGetter(event: CalEvent) {
+    const style: React.CSSProperties = {
+      backgroundColor: event.kind === "exception" ? "#ef4444" : "#9ca3af",
+      border: "none",
+      color: "#fff",
+      fontSize: "0.75rem",
+    };
+    return { style };
+  }
 
   function resetMessages() {
     setError(null);
@@ -97,82 +227,6 @@ export default function ProfileSettings({ userId }: Props) {
       setError(extractError(err));
     } finally {
       setProductsBusy(false);
-    }
-  }
-
-  // Добавление правила графика в локальный список.
-  function onAddScheduleRule(e: FormEvent) {
-    e.preventDefault();
-    resetMessages();
-    if (endHour <= startHour) {
-      setError("Конец рабочего дня должен быть позже начала");
-      return;
-    }
-    // Дни для добавления: один выбранный или Пн-Пт (0..4) при включённом чекбоксе.
-    const days = applyToWeekdays ? [0, 1, 2, 3, 4] : [dayOfWeek];
-    const taken = days.filter((d) => schedule.some((r) => r.day_of_week === d));
-    if (taken.length === days.length) {
-      setError(
-        applyToWeekdays
-          ? "Для всех рабочих дней (Пн-Пт) правила уже добавлены — удалите старые"
-          : "Для этого дня правило уже добавлено — удалите старое",
-      );
-      return;
-    }
-    setScheduleRules((prev) => {
-      // Заменяем существующие правила для выбранных дней новыми значениями.
-      const rest = prev.filter((r) => !days.includes(r.day_of_week));
-      const added = days.map((d) => ({ day_of_week: d, start_hour: startHour, end_hour: endHour }));
-      return [...rest, ...added].sort((a, b) => a.day_of_week - b.day_of_week);
-    });
-  }
-
-  function removeScheduleRule(day: number) {
-    setScheduleRules((prev) => prev.filter((r) => r.day_of_week !== day));
-  }
-
-  // Сохранение всего графика на бэкенд.
-  async function onSaveSchedule() {
-    resetMessages();
-    if (schedule.length === 0) {
-      setError("Добавьте хотя бы один рабочий день");
-      return;
-    }
-    setScheduleBusy(true);
-    try {
-      const saved = await setSchedule(schedule);
-      setScheduleRules(saved.map((r) => ({
-          day_of_week: r.day_of_week,
-          start_hour: r.start_hour,
-          end_hour: r.end_hour,
-        })),
-      );
-      setMessage("График сохранён");
-    } catch (err) {
-      setError(extractError(err));
-    } finally {
-      setScheduleBusy(false);
-    }
-  }
-
-  // Добавление выходного дня.
-  async function onAddException(e: FormEvent) {
-    e.preventDefault();
-    resetMessages();
-    if (!exceptionDate) {
-      setError("Выберите дату");
-      return;
-    }
-    setExceptionsBusy(true);
-    try {
-      await createException({ date: exceptionDate, is_full_day: isFullDay });
-      setExceptions((prev) => [...prev, { date: exceptionDate, is_full_day: isFullDay }]);
-      setExceptionDate("");
-      setMessage("Выходной добавлен");
-    } catch (err) {
-      setError(extractError(err));
-    } finally {
-      setExceptionsBusy(false);
     }
   }
 
@@ -233,147 +287,81 @@ export default function ProfileSettings({ userId }: Props) {
         )}
       </section>
 
-      {/* График работы */}
+      {/* Календарь (react-big-calendar): месяц — выходные, неделя — закрытые часы */}
       <section className="rounded-xl bg-white shadow p-6">
-        <h2 className="text-lg font-semibold text-gray-900 mb-4">График работы</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
+          <h2 className="text-lg font-semibold text-gray-900">Календарь</h2>
+          <div className="inline-flex rounded-lg border border-gray-300 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setView("month")}
+              className={`px-4 py-1.5 text-sm font-medium ${
+                view === "month" ? "bg-blue-600 text-white" : "bg-white text-gray-700 hover:bg-gray-50"
+              }`}
+            >
+              Месяц
+            </button>
+            <button
+              type="button"
+              onClick={() => setView("week")}
+              className={`px-4 py-1.5 text-sm font-medium border-l border-gray-300 ${
+                view === "week" ? "bg-blue-600 text-white" : "bg-white text-gray-700 hover:bg-gray-50"
+              }`}
+            >
+              Неделя
+            </button>
+          </div>
+        </div>
+        <p className="text-sm text-gray-500 mb-4">
+          {view === "month"
+            ? "Клик по дню — сделать его выходным (весь день, красный)."
+            : `Клик по часу (${WORK_START_HOUR}:00–${WORK_END_HOUR}:00) — закрыть его для бронирования.`}
+        </p>
 
-        <form onSubmit={onAddScheduleRule} className="grid grid-cols-1 sm:grid-cols-4 gap-3 mb-5">
-          <select
-            value={dayOfWeek}
-            onChange={(e) => setDayOfWeek(Number(e.target.value))}
-            className={inputClass}
-          >
-            {DAY_LABELS.map((label, idx) => (
-              <option key={idx} value={idx}>
-                {label}
-              </option>
-            ))}
-          </select>
-          <select
-            value={startHour}
-            onChange={(e) => setStartHour(Number(e.target.value))}
-            className={inputClass}
-          >
-            {HOURS.map((h) => (
-              <option key={h} value={h}>
-                с {String(h).padStart(2, "0")}:00
-              </option>
-            ))}
-          </select>
-          <select
-            value={endHour}
-            onChange={(e) => setEndHour(Number(e.target.value))}
-            className={inputClass}
-          >
-            {HOURS.map((h) => (
-              <option key={h} value={h}>
-                до {String(h).padStart(2, "0")}:00
-              </option>
-            ))}
-          </select>
-          <button
-            type="submit"
-            className="rounded border border-gray-300 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
-          >
-            Добавить день
-          </button>
-        </form>
-
-        <label className="flex items-center gap-2 text-sm text-gray-700 mb-5">
-          <input
-            type="checkbox"
-            checked={applyToWeekdays}
-            onChange={(e) => setApplyToWeekdays(e.target.checked)}
-            className="h-4 w-4"
+        <div style={{ height: 600 }}>
+          <Calendar
+            localizer={localizer}
+            events={events}
+            view={view}
+            onView={(v) => setView(v)}
+            date={cursorDate}
+            onNavigate={(d) => setCursorDate(d)}
+            selectable
+            onSelectSlot={onSelectSlot}
+            eventPropGetter={eventPropGetter}
+            popup
+            startAccessor="start"
+            endAccessor="end"
+            style={{ height: "100%" }}
+            messages={{
+              today: "Сегодня",
+              previous: "Назад",
+              next: "Вперёд",
+              month: "Месяц",
+              week: "Неделя",
+              day: "День",
+              agenda: "Список",
+              date: "Дата",
+              time: "Время",
+              event: "Событие",
+              noEventsInRange: "Нет событий в этом диапазоне",
+              showMore: (total: number) => `+${total} ещё`,
+            }}
           />
-          Применить ко всем рабочим дням (Пн-Пт)
-        </label>
+        </div>
 
-        {schedule.length === 0 ? (
-          <p className="text-sm text-gray-500">Правил графика нет</p>
-        ) : (
-          <ul className="space-y-2 mb-5">
-            {schedule.map((r) => (
-              <li
-                key={r.day_of_week}
-                className="flex items-center justify-between gap-3 rounded-lg bg-gray-50 border border-gray-200 px-4 py-2"
-              >
-                <span className="font-medium text-gray-900">
-                  {DAY_LABELS[r.day_of_week] ?? r.day_of_week}
-                </span>
-                <div className="flex items-center gap-3">
-                  <span className="text-sm text-gray-600">
-                    {String(r.start_hour).padStart(2, "0")}:00 —{" "}
-                    {String(r.end_hour).padStart(2, "0")}:00
-                  </span>
-                  <button
-                    title="Удалить день"
-                    onClick={() => removeScheduleRule(r.day_of_week)}
-                    className="rounded px-2 py-1 text-lg hover:bg-gray-100 shrink-0"
-                  >
-                    🗑️
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
-        )}
+        {calendarBusy && <p className="text-xs text-gray-500 mt-2">Сохранение…</p>}
 
-        <button
-          onClick={onSaveSchedule}
-          disabled={scheduleBusy}
-          className="rounded bg-blue-600 text-white px-4 py-2 font-medium hover:bg-blue-700 disabled:opacity-50"
-        >
-          {scheduleBusy ? "…" : "Сохранить график"}
-        </button>
-      </section>
-      {/* Исключения (Выходные) */}
-      <section className="rounded-xl bg-white shadow p-6">
-        <h2 className="text-lg font-semibold text-gray-900 mb-4">Исключения (Выходные)</h2>
-
-        <form onSubmit={onAddException} className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
-          <input
-            required
-            type="date"
-            value={exceptionDate}
-            onChange={(e) => setExceptionDate(e.target.value)}
-            className={inputClass}
-          />
-          <label className="flex items-center gap-2 text-sm text-gray-700">
-            <input
-              type="checkbox"
-              checked={isFullDay}
-              onChange={(e) => setIsFullDay(e.target.checked)}
-              className="h-4 w-4"
-            />
-            Весь день
-          </label>
-          <button
-            type="submit"
-            disabled={exceptionsBusy}
-            className="rounded bg-blue-600 text-white py-2 font-medium hover:bg-blue-700 disabled:opacity-50"
-          >
-            {exceptionsBusy ? "…" : "Добавить выходной"}
-          </button>
-        </form>
-
-        {exceptions.length === 0 ? (
-          <p className="text-sm text-gray-500">Выходных пока нет</p>
-        ) : (
-          <ul className="space-y-2">
-            {exceptions.map((x) => (
-              <li
-                key={x.date}
-                className="flex items-center justify-between gap-3 rounded-lg bg-gray-50 border border-gray-200 px-4 py-2"
-              >
-                <span className="font-medium text-gray-900">{x.date}</span>
-                <span className="text-sm text-gray-600">
-                  {x.is_full_day ? "Весь день" : "Частично"}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
+        <div className="flex flex-wrap items-center gap-4 mt-4 text-xs text-gray-600">
+          <span className="flex items-center gap-1">
+            <span className="inline-block h-3 w-3 rounded bg-red-500" />
+            выходной (весь день)
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="inline-block h-3 w-3 rounded bg-gray-400" />
+            закрытый час
+          </span>
+        </div>
       </section>
     </div>
   );

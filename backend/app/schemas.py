@@ -235,6 +235,27 @@ class ExceptionCreate(BaseModel):
     is_full_day: bool = False
 
 
+class ScheduleExceptionOut(BaseModel):
+    """Представление исключения расписания (выходной/нерабочий день)."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    date: date
+    is_full_day: bool
+
+
+class OffSlotCreate(BaseModel):
+    """Тело POST /availability/slots/off — закрыть конкретный час для брони.
+
+    date — дата в формате YYYY-MM-DD, hour — целый час начала (0..23).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: date
+    hour: int = Field(ge=0, le=23)
+
+
 class SlotOut(BaseModel):
     """Представление часового слота: id + интервал времени + статус."""
 

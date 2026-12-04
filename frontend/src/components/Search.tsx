@@ -39,6 +39,14 @@ export default function Search() {
     return selectedProduct ? selectedProduct.duration_hours : null;
   }
 
+  // Кнопка «Найти» активна, если выбрана дата И (выбран продукт ИЛИ введена
+  // своя длительность > 0). В режиме «Своя длительность» продукт не обязателен.
+  const manualDurationValue = Number(manualDuration);
+  const hasManualDuration =
+    durationMode === "manual" && Number.isFinite(manualDurationValue) && manualDurationValue > 0;
+  const canSearch = Boolean(date) && (durationMode === "manual" ? hasManualDuration : productId !== "");
+
+
   const loadBookings = useCallback(() => {
     getMyBookings()
       .then(setBookings)
@@ -56,17 +64,26 @@ export default function Search() {
   }, [loadBookings]);
 
   async function onSearch() {
-    if (productId === "") {
-      setError("Выберите продукт");
-      return;
-    }
     if (!date) {
       setError("Выберите дату");
       return;
     }
     const duration = resolveDuration();
     if (duration === null) {
-      setError("Укажите корректную длительность (часы)");
+      setError(
+        durationMode === "manual"
+          ? "Укажите корректную длительность (часы)"
+          : "Выберите продукт",
+      );
+      return;
+    }
+    if (durationMode === "product" && productId === "") {
+      setError("Выберите продукт");
+      return;
+    }
+    if (productId === "") {
+      // Бэкенд-поиск работает по продукту: без него искать нечего.
+      setError("Выберите продукт (поиск свободных привязан к продукту)");
       return;
     }
     setError(null);
@@ -211,7 +228,7 @@ export default function Search() {
 
       <button
         onClick={onSearch}
-        disabled={productId === "" || !date || loading}
+        disabled={!canSearch || loading}
         className="rounded bg-blue-600 text-white px-4 py-2 font-medium hover:bg-blue-700 disabled:opacity-50 mb-5"
       >
         {loading ? "Поиск…" : "Найти"}
