@@ -286,6 +286,20 @@ class FreeSlotOut(BaseModel):
     name: str
 
 
+class SearchRequest(BaseModel):
+    """Параметры поиска непрерывного свободного интервала.
+
+    duration_hours НЕ принимается — длительность берётся из Product.duration_hours.
+    start_hour — целый час начала (0..23).
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    product_id: int = Field(gt=0)
+    date: date
+    start_hour: int = Field(ge=0, le=23)
+
+
 class BookingCreate(BaseModel):
     """Тело POST /bookings — заявка фотографа на слот к площадке/специалисту.
 

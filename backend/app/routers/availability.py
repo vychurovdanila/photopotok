@@ -382,45 +382,69 @@ def list_my_slots(
     return list(db.scalars(stmt).all())
 
 
-@router.get("/search", response_model=list[FreeSlotOut])
+@public_router.get("/search", response_model=list[FreeSlotOut])
 def search_free_slots(
-    booking_date: date = Query(..., alias="date", description="Дата поиска (YYYY-MM-DD)."),
+    product_id: int = Query(..., gt=0, description="id услуги (Product)."),
+    date_: date = Query(..., alias="date", description="Дата поиска (YYYY-MM-DD)."),
+    start_hour: int = Query(..., ge=0, le=23, description="Час начала (0..23)."),
     db: Session = Depends(get_db),
 ) -> list[FreeSlotOut]:
-    """Поиск площадок/специалистов, свободных на дату.
+    """Публичный поиск непрерывного свободного интервала под продукт.
 
-    Свободным считается утверждённый (approved) venue/specialist, у которого на
-    эту дату есть хотя бы один слот со status="free" и без привязанной заявки.
-    Отдаём role и name (часть email до @).
+    Для продукта берётся duration_hours; интервал — [start_time, end_time),
+    где start_time = date + start_hour, end_time = start_time + duration_hours.
+
+    Цель (venue/specialist, approved) подходит, если:
+    - у неё есть этот продукт (Product.owner_id == target.id);
+    - в интервале ровно duration_hours слотов (без «дыр») и все они free
+      с booking_id IS NULL.
+    Возвращает target_id + role + name (часть email до @).
     """
-    day_start = datetime.combine(booking_date, time(0, 0), tzinfo=timezone.utc)
-    day_end = day_start + timedelta(days=1)
+    product = db.get(Product, product_id)
+    if product is None:
+        return []
 
-    free_owner_ids = select(AvailabilitySlot.owner_id).where(
-        AvailabilitySlot.start_time >= day_start,
-        AvailabilitySlot.start_time < day_end,
-        AvailabilitySlot.status == AvailabilityStatus.free,
-        AvailabilitySlot.booking_id.is_(None),
-    )
+    start_time = datetime.combine(date_, time(hour=start_hour), tzinfo=timezone.utc)
+    end_time = start_time + timedelta(hours=product.duration_hours)
 
-    stmt = (
-        select(User)
-        .where(
-            User.role.in_(_PUBLIC_ROLES),
-            User.status == UserStatus.approved,
-            User.id.in_(free_owner_ids),
+    owner_ids = db.scalars(
+        select(Product.owner_id).where(Product.id == product_id)
+    ).all()
+
+    result: list[FreeSlotOut] = []
+    for owner_id in owner_ids:
+        target = db.get(User, owner_id)
+        if (
+            target is None
+            or target.role not in _PUBLIC_ROLES
+            or target.status != UserStatus.approved
+        ):
+            continue
+
+        free_slots = db.scalars(
+            select(AvailabilitySlot).where(
+                AvailabilitySlot.owner_id == owner_id,
+                AvailabilitySlot.start_time >= start_time,
+                AvailabilitySlot.start_time < end_time,
+                AvailabilitySlot.status == AvailabilityStatus.free,
+                AvailabilitySlot.booking_id.is_(None),
+            )
+        ).all()
+
+        # Непрерывность: ровно product.duration_hours подряд без пропусков.
+        if len(free_slots) != product.duration_hours:
+            continue
+
+        result.append(
+            FreeSlotOut(
+                target_id=target.id,
+                date=date_,
+                role=target.role.value,
+                name=target.email.split("@", 1)[0],
+            )
         )
-        .order_by(User.id.asc())
-    )
-    return [
-        FreeSlotOut(
-            target_id=user.id,
-            date=booking_date,
-            role=user.role.value,
-            name=user.email.split("@", 1)[0],
-        )
-        for user in db.scalars(stmt).all()
-    ]
+
+    return result
 
 
 @public_router.get("/users/{user_id}", response_model=list[SlotOut])
