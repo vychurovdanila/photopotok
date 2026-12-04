@@ -1,16 +1,54 @@
-import { useState } from "react";
-import { createBooking, extractError, FreeSlot, searchAvailability } from "../lib/api";
+import { useCallback, useEffect, useState } from "react";
+import {
+  Booking,
+  cancelBooking,
+  createBooking,
+  extractError,
+  FreeSlot,
+  getMyBookings,
+  getMyProducts,
+  Product,
+  searchFree,
+} from "../lib/api";
 
-/** Поиск свободных площадок/специалистов на дату + подача заявки. */
+const HOURS = Array.from({ length: 24 }, (_, h) => h);
+
+/** Поиск свободных площадок/специалистов под свой продукт + бронирование. */
 export default function Search() {
+  const [products, setProducts] = useState<Product[]>([]);
+  const [productId, setProductId] = useState<number | "">("");
   const [date, setDate] = useState("");
+  const [startHour, setStartHour] = useState(0);
   const [results, setResults] = useState<FreeSlot[] | null>(null);
+  const [bookings, setBookings] = useState<Booking[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [bookingId, setBookingId] = useState<number | null>(null);
 
+  const selectedProduct = products.find((p) => p.id === productId) ?? null;
+
+  const loadBookings = useCallback(() => {
+    getMyBookings()
+      .then(setBookings)
+      .catch((err) => setError(extractError(err)));
+  }, []);
+
+  useEffect(() => {
+    getMyProducts()
+      .then((list) => {
+        setProducts(list);
+        if (list.length > 0) setProductId(list[0].id);
+      })
+      .catch((err) => setError(extractError(err)));
+    loadBookings();
+  }, [loadBookings]);
+
   async function onSearch() {
+    if (productId === "") {
+      setError("Выберите продукт");
+      return;
+    }
     if (!date) {
       setError("Выберите дату");
       return;
@@ -20,7 +58,7 @@ export default function Search() {
     setResults(null);
     setLoading(true);
     try {
-      const data = await searchAvailability(date);
+      const data = await searchFree(productId, date, startHour);
       setResults(data);
     } catch (err) {
       setError(extractError(err));
@@ -30,15 +68,25 @@ export default function Search() {
   }
 
   async function onBook(targetId: number) {
+    if (productId === "" || !selectedProduct) {
+      setError("Выберите продукт");
+      return;
+    }
     setError(null);
     setMessage(null);
     setBookingId(targetId);
     try {
-      await createBooking(targetId, date);
-      setMessage(`Заявка к #${targetId} на ${date} отправлена`);
-      // Слот зарезервирован — обновляем список.
-      const data = await searchAvailability(date);
+      await createBooking({
+        target_id: targetId,
+        product_id: productId,
+        start_time: `${date}T${String(startHour).padStart(2, "0")}:00:00`,
+        duration_hours: selectedProduct.duration_hours,
+      });
+      setMessage(`Заявка к #${targetId} на ${date} ${startHour}:00 отправлена`);
+      // Слот зарезервирован — обновляем список результатов и брони.
+      const data = await searchFree(productId, date, startHour);
       setResults(data);
+      loadBookings();
     } catch (err) {
       setError(extractError(err));
     } finally {
@@ -46,25 +94,72 @@ export default function Search() {
     }
   }
 
+  async function onCancel(id: number) {
+    setError(null);
+    setMessage(null);
+    try {
+      await cancelBooking(id);
+      setMessage(`Заявка #${id} отменена`);
+      loadBookings();
+    } catch (err) {
+      setError(extractError(err));
+    }
+  }
+
   return (
     <section className="rounded-xl bg-white shadow p-6">
       <h2 className="text-lg font-semibold text-gray-900 mb-4">Поиск свободных</h2>
 
-      <div className="flex flex-col sm:flex-row gap-3 mb-5">
-        <input
-          type="date"
-          value={date}
-          onChange={(e) => setDate(e.target.value)}
-          className="rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
-        />
-        <button
-          onClick={onSearch}
-          disabled={!date || loading}
-          className="rounded bg-blue-600 text-white px-4 py-2 font-medium hover:bg-blue-700 disabled:opacity-50"
-        >
-          {loading ? "Поиск…" : "Найти свободных"}
-        </button>
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+        <label className="flex flex-col gap-1 text-sm text-gray-700">
+          Мой продукт
+          <select
+            value={productId}
+            onChange={(e) => setProductId(e.target.value ? Number(e.target.value) : "")}
+            className="rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="">— выберите —</option>
+            {products.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name} ({p.duration_hours} ч)
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-1 text-sm text-gray-700">
+          Дата
+          <input
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            className="rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          />
+        </label>
+
+        <label className="flex flex-col gap-1 text-sm text-gray-700">
+          Начало
+          <select
+            value={startHour}
+            onChange={(e) => setStartHour(Number(e.target.value))}
+            className="rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            {HOURS.map((h) => (
+              <option key={h} value={h}>
+                {String(h).padStart(2, "0")}:00
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
+
+      <button
+        onClick={onSearch}
+        disabled={productId === "" || !date || loading}
+        className="rounded bg-blue-600 text-white px-4 py-2 font-medium hover:bg-blue-700 disabled:opacity-50 mb-5"
+      >
+        {loading ? "Поиск…" : "Найти"}
+      </button>
 
       {error && (
         <div className="mb-4 rounded bg-red-50 text-red-700 text-sm px-3 py-2">{error}</div>
@@ -77,9 +172,9 @@ export default function Search() {
 
       {results !== null &&
         (results.length === 0 ? (
-          <p className="text-sm text-gray-500">На эту дату свободных нет</p>
+          <p className="text-sm text-gray-500 mb-6">На это время свободных нет</p>
         ) : (
-          <ul className="space-y-2">
+          <ul className="space-y-2 mb-6">
             {results.map((r) => (
               <li
                 key={r.target_id}
@@ -99,6 +194,32 @@ export default function Search() {
             ))}
           </ul>
         ))}
+
+      <h3 className="text-md font-semibold text-gray-900 mb-3">Мои брони</h3>
+      {bookings.length === 0 ? (
+        <p className="text-sm text-gray-500">Броней пока нет</p>
+      ) : (
+        <ul className="space-y-2">
+          {bookings.map((b) => (
+            <li
+              key={b.id}
+              className="flex items-center justify-between rounded-lg bg-gray-50 border border-gray-200 px-4 py-2"
+            >
+              <span className="text-gray-800 text-sm">
+                #{b.id} · цель #{b.target_id} · {b.start_time} · {b.status}
+              </span>
+              {(b.status === "pending" || b.status === "confirmed") && (
+                <button
+                  onClick={() => onCancel(b.id)}
+                  className="rounded border border-red-500 text-red-600 px-3 py-1 text-sm hover:bg-red-50"
+                >
+                  Отменить
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }

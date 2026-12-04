@@ -139,20 +139,51 @@ export interface Booking {
   id: number;
   photographer_id: number;
   target_id: number;
-  date: string;
+  product_id: number;
+  start_time: string;
+  duration_hours: number;
   status: "pending" | "confirmed" | "rejected" | "cancelled";
   created_at: string;
 }
 
-/** Ищет свободные цели (площадки/специалисты) на дату. */
-export async function searchAvailability(date: string): Promise<FreeSlot[]> {
-  const { data } = await api.get<FreeSlot[]>("/availability/search", { params: { date } });
+/** Тело POST /bookings — заявка фотографа на интервал к площадке/специалисту. */
+export interface BookingCreate {
+  target_id: number;
+  product_id: number;
+  start_time: string;
+  duration_hours: number;
+}
+
+/**
+ * Ищет свободную цель (площадку/специалиста) под продукт на дату и час начала.
+ * GET /availability/search?product_id&date&start_hour
+ */
+export async function searchFree(
+  productId: number,
+  date: string,
+  startHour: number,
+): Promise<FreeSlot[]> {
+  const { data } = await api.get<FreeSlot[]>("/availability/search", {
+    params: { product_id: productId, date, start_hour: startHour },
+  });
   return data;
 }
 
-/** Создаёт заявку (резервирует слот) на дату к target. */
-export async function createBooking(target_id: number, date: string): Promise<Booking> {
-  const { data } = await api.post<Booking>("/bookings", { target_id, date });
+/** Создаёт заявку (резервирует непрерывный интервал слотов): POST /bookings. */
+export async function createBooking(payload: BookingCreate): Promise<Booking> {
+  const { data } = await api.post<Booking>("/bookings", payload);
+  return data;
+}
+
+/** Заявки текущего фотографа (все): GET /bookings/my. */
+export async function getMyBookings(): Promise<Booking[]> {
+  const { data } = await api.get<Booking[]>("/bookings/my");
+  return data;
+}
+
+/** Отменяет заявку фотографа: PATCH /bookings/{id}/cancel. */
+export async function cancelBooking(id: number): Promise<Booking> {
+  const { data } = await api.patch<Booking>(`/bookings/${id}/cancel`);
   return data;
 }
 
@@ -192,6 +223,81 @@ export async function upsertSlot(payload: SlotUpsert): Promise<Slot> {
 /** Удаляет слот на дату: DELETE /availability/slots/{date}. */
 export async function deleteSlot(date: string): Promise<void> {
   await api.delete(`/availability/slots/${date}`);
+}
+
+// ---------------------------------------------------------------------------
+// Продукты, график работы и исключения (специалист / площадка / фотограф)
+// ---------------------------------------------------------------------------
+
+export interface Product {
+  id: number;
+  name: string;
+  duration_hours: number;
+}
+
+export interface ProductCreate {
+  name: string;
+  duration_hours: number;
+}
+
+/** Правило графика: день недели (0 = понедельник) и рабочие часы. */
+export interface Schedule {
+  day_of_week: number;
+  start_hour: number;
+  end_hour: number;
+}
+
+export interface ScheduleCreate {
+  day_of_week: number;
+  start_hour: number;
+  end_hour: number;
+}
+
+/** Исключение в графике: конкретная дата (весь день или частично выходной). */
+export interface Exception {
+  date: string;
+  is_full_day: boolean;
+}
+
+export interface ExceptionCreate {
+  date: string;
+  is_full_day: boolean;
+}
+
+/** Продукты (услуги) пользователя: GET /availability/products/{user_id} (публично). */
+export async function getProducts(userId: number): Promise<Product[]> {
+  const { data } = await api.get<Product[]>(`/availability/products/${userId}`);
+  return data;
+}
+
+/** Продукты (услуги) текущего пользователя: берём userId из токена. */
+export async function getMyProducts(): Promise<Product[]> {
+  const me = await getMe();
+  return getProducts(me.id);
+}
+
+/** Создаёт продукт: POST /availability/products. */
+export async function createProduct(payload: ProductCreate): Promise<Product> {
+  const { data } = await api.post<Product>("/availability/products", payload);
+  return data;
+}
+
+/** Перезаписывает график работы целиком: PUT /availability/schedule. */
+export async function setSchedule(payload: ScheduleCreate[]): Promise<Schedule[]> {
+  const { data } = await api.put<Schedule[]>("/availability/schedule", payload);
+  return data;
+}
+
+/** Добавляет исключение (выходной): POST /availability/exceptions. */
+export async function createException(payload: ExceptionCreate): Promise<Exception> {
+  const { data } = await api.post<Exception>("/availability/exceptions", payload);
+  return data;
+}
+
+/** Генерирует слоты по продуктам, графику и исключениям: POST /availability/slots/generate. */
+export async function generateSlots(): Promise<unknown> {
+  const { data } = await api.post<unknown>("/availability/slots/generate");
+  return data;
 }
 
 /** Человекочитаемое сообщение об ошибке из ответа axios. */

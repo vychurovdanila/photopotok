@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import Availability from "../components/Availability";
 import Contacts from "../components/Contacts";
+import ProfileSettings from "../components/ProfileSettings";
 import Search from "../components/Search";
 import {
   clearToken,
@@ -51,7 +51,11 @@ export default function Dashboard() {
   }, [user, loadContacts]);
 
   const isPhotographer = user?.role === "photographer";
-  const isCalendarOwner = user?.role === "specialist" || user?.role === "venue";
+  // Продукты/график/исключения доступны всем «исполнительным» ролям.
+  const canManageProfile =
+    user?.role === "photographer" ||
+    user?.role === "specialist" ||
+    user?.role === "venue";
 
   function onLogout() {
     clearToken();
@@ -98,13 +102,13 @@ export default function Dashboard() {
           </div>
         )}
 
-        {isCalendarOwner && (
-          <div className="grid grid-cols-1 gap-6">
-            <Availability />
+        {canManageProfile && user && (
+          <div className="grid grid-cols-1 gap-6 mt-6">
+            <ProfileSettings userId={user.id} />
           </div>
         )}
 
-        {user && !isPhotographer && !isCalendarOwner && (
+        {user && !canManageProfile && (
           <p className="text-sm text-gray-500">
             Для вашей роли интерфейс в разработке
           </p>
