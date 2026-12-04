@@ -47,6 +47,7 @@ from app.schemas import (
     ScheduleCreate,
     ScheduleExceptionOut,
     SlotOut,
+    SlotsOffCreate,
     SlotsRangeQuery,
 )
 from app.security import get_current_user
@@ -399,16 +400,31 @@ def generate_slots(db: Session = Depends(get_db)) -> dict:
 
 @router.get("/slots/me", response_model=list[SlotOut])
 def list_my_slots(
+    from_date: date | None = Query(
+        default=None, description="Начало диапазона (YYYY-MM-DD); по умолчанию — сегодня"
+    ),
+    to_date: date | None = Query(
+        default=None, description="Конец диапазона (YYYY-MM-DD); по умолчанию — +30 дней"
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[AvailabilitySlot]:
-    """Список собственных слотов владельца на 30 дней вперёд (из БД)."""
+    """Список собственных слотов владельца на диапазон дат (из БД).
+
+    Диапазон опционален: без параметров — от сегодня на 30 дней вперёд.
+    Валидация (from <= to, не больше 90 дней) — через _validate_range.
+    """
     _require_calendar_owner(current_user)
 
     today = datetime.now(timezone.utc).date()
-    horizon_start = datetime.combine(today, time(0, 0), tzinfo=timezone.utc)
+    range_ = _validate_range(
+        from_date or today,
+        to_date or (today + timedelta(days=_GENERATE_DAYS)),
+    )
+
+    horizon_start = datetime.combine(range_.from_date, time(0, 0), tzinfo=timezone.utc)
     horizon_end = datetime.combine(
-        today + timedelta(days=_GENERATE_DAYS + 1), time(0, 0), tzinfo=timezone.utc
+        range_.to_date + timedelta(days=1), time(0, 0), tzinfo=timezone.utc
     )
 
     stmt = (
@@ -423,28 +439,31 @@ def list_my_slots(
     return list(db.scalars(stmt).all())
 
 
-@router.post("/slots/off", response_model=SlotOut, status_code=status.HTTP_201_CREATED)
-def close_slot_for_booking(
-    payload: OffSlotCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+def _close_hour(
+    db: Session,
+    owner: User,
+    day: date,
+    hour: int,
+    note: str | None = None,
 ) -> AvailabilitySlot:
-    """Закрывает конкретный час на дату для бронирования (status="off").
+    """Закрывает один час владельца (status="off") и сохраняет note.
 
-    Используется календарём (режим «Неделя»): клик по часу создаёт/помечает
-    слот как недоступный для заявок. Если слот на этот час уже существует,
-    он переводится в статус "off" (кроме уже забронированных). owner_id — из токена.
+    Если слот на этот час уже есть — переводится в "off" и получает note;
+    пустой (None) note не затирает ранее сохранённое название.
+    Забронированный слот закрывать нельзя (409). Commit делает вызывающий.
     """
-    _require_calendar_owner(current_user)
-
-    start_dt = datetime.combine(payload.date, time(payload.hour, 0), tzinfo=timezone.utc)
+    start_dt = datetime.combine(day, time(hour, 0), tzinfo=timezone.utc)
     end_dt = start_dt + timedelta(hours=1)
     start_key = _naive_utc(start_dt)
 
     # Ищем существующий слот этого часа (по start_time).
     existing = None
     for slot in db.scalars(
-        select(AvailabilitySlot).where(AvailabilitySlot.owner_id == current_user.id)
+        select(AvailabilitySlot).where(
+            AvailabilitySlot.owner_id == owner.id,
+            AvailabilitySlot.start_time >= datetime.combine(day, time(0, 0), tzinfo=timezone.utc),
+            AvailabilitySlot.start_time < end_dt,
+        )
     ).all():
         if _naive_utc(slot.start_time) == start_key:
             existing = slot
@@ -452,14 +471,13 @@ def close_slot_for_booking(
 
     if existing is None:
         slot = AvailabilitySlot(
-            owner_id=current_user.id,
+            owner_id=owner.id,
             start_time=start_dt,
             end_time=end_dt,
             status=AvailabilityStatus.off,
+            note=note,
         )
         db.add(slot)
-        db.commit()
-        db.refresh(slot)
         return slot
 
     # Забронированный слот закрывать нельзя.
@@ -470,9 +488,51 @@ def close_slot_for_booking(
         )
 
     existing.status = AvailabilityStatus.off
-    db.commit()
-    db.refresh(existing)
+    if note:
+        existing.note = note
     return existing
+
+
+@router.post("/slots/off", response_model=SlotOut, status_code=status.HTTP_201_CREATED)
+def close_slot_for_booking(
+    payload: OffSlotCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> AvailabilitySlot:
+    """Закрывает конкретный час на дату для бронирования (status="off").
+
+    Используется календарём (режим «Неделя»): клик/протяжка по часам создаёт или
+    помечает слот как недоступный для заявок. Если слот на этот час уже существует,
+    он переводится в статус "off" (кроме уже забронированных). note — название
+    занятого часа (например, «Обед»), сохраняется в слоте. owner_id — из токена.
+    """
+    _require_calendar_owner(current_user)
+    slot = _close_hour(db, current_user, payload.date, payload.hour, payload.note)
+    db.commit()
+    db.refresh(slot)
+    return slot
+
+
+@router.post("/slots/off/bulk", response_model=list[SlotOut], status_code=status.HTTP_201_CREATED)
+def close_slots_bulk(
+    payload: SlotsOffCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> list[AvailabilitySlot]:
+    """Закрывает пачку часов одной даты (протяжка мышью по календарю).
+
+    Все часы получают status="off" и одинаковый note. Забронированный час — 409,
+    изменений в этом случае не сохраняем (commit только после успешной проверки).
+    """
+    _require_calendar_owner(current_user)
+
+    slots: list[AvailabilitySlot] = []
+    for hour in payload.hours:
+        slots.append(_close_hour(db, current_user, payload.date, hour, payload.note))
+    db.commit()
+    for slot in slots:
+        db.refresh(slot)
+    return slots
 
 
 @public_router.get("/search", response_model=list[FreeSlotOut])

@@ -4,7 +4,7 @@ import dayjs from "dayjs";
 import "dayjs/locale/ru";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import {
-  closeSlot,
+  closeSlotsBulk,
   createException,
   createProduct,
   extractError,
@@ -34,6 +34,25 @@ function localIso(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+/** Часы (0..23), которые покрывает выделенный диапазон start..end.
+ *
+ * Протяжка в react-big-calendar даёт интервал; час попадает в набор, если его
+ * начало лежит внутри диапазона. Минимум — один час (клик без протяжки).
+ */
+function hoursInRange(start: Date, end: Date): number[] {
+  const hours = new Set<number>();
+  const cursor = new Date(start);
+  cursor.setMinutes(0, 0, 0);
+  const limit = end.getTime();
+  // Защита от бесконечного цикла на некорректном диапазоне.
+  for (let i = 0; i < 24 && cursor.getTime() < limit; i += 1) {
+    hours.add(cursor.getHours());
+    cursor.setHours(cursor.getHours() + 1);
+  }
+  if (hours.size === 0) hours.add(start.getHours());
+  return [...hours].sort((a, b) => a - b);
+}
+
 /** Событие календаря react-big-calendar. */
 interface CalEvent {
   title: string;
@@ -42,6 +61,14 @@ interface CalEvent {
   allDay: boolean;
   /** Тип события: выходной (весь день) или закрытый час. */
   kind: "exception" | "off";
+}
+
+/** Запрос на закрытие часов, ожидающий ввода названия в модальном окне. */
+interface PendingOffRequest {
+  /** Локальная дата YYYY-MM-DD. */
+  date: string;
+  /** Набор целых часов (0..23), которые нужно закрыть. */
+  hours: number[];
 }
 
 interface Props {
@@ -72,9 +99,13 @@ export default function ProfileSettings({ userId }: Props) {
   const [cursorDate, setCursorDate] = useState(() => new Date());
   /** Выходные (исключения). Любой выходной = весь день. */
   const [exceptions, setExceptions] = useState<{ date: string; is_full_day: boolean }[]>([]);
-  /** Закрытые часы (слоты со статусом "off"): ключ — "YYYY-MM-DDTHH". */
-  const [offSlots, setOffSlots] = useState<Set<string>>(new Set());
+  /** Закрытые часы (слоты со статусом "off"): ключ "YYYY-MM-DDTHH" -> название. */
+  const [offSlots, setOffSlots] = useState<Map<string, string>>(new Map());
   const [calendarBusy, setCalendarBusy] = useState(false);
+  /** Запрос на закрытие часов, ожидающий название (модальное окно). */
+  const [pendingOff, setPendingOff] = useState<PendingOffRequest | null>(null);
+  /** Черновик названия в модальном окне. */
+  const [offNote, setOffNote] = useState("");
 
   const loadProducts = useCallback(async () => {
     try {
@@ -99,16 +130,17 @@ export default function ProfileSettings({ userId }: Props) {
     // Слоты владельца за 30 дней вперёд: из них берём только status="off".
     const from = localIso(new Date());
     const to = localIso(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000));
-    getMySlots(from, to)
+    return getMySlots(from, to)
       .then((slots) => {
-        const keys = new Set<string>();
+        const map = new Map<string, string>();
         for (const s of slots) {
           if (s.status !== "off") continue;
           const d = new Date(s.start_time);
           const hour = String(d.getHours()).padStart(2, "0");
-          keys.add(`${localIso(d)}T${hour}`);
+          // Название часа (note) показываем вместо «Закрыто».
+          map.set(`${localIso(d)}T${hour}`, (s.note ?? "").trim());
         }
-        setOffSlots(keys);
+        setOffSlots(map);
       })
       .catch((err) => setError(extractError(err)));
   }, []);
@@ -132,19 +164,20 @@ export default function ProfileSettings({ userId }: Props) {
       const end = new Date(`${ex.date}T23:59:59`);
       list.push({ title: "Выходной", start, end, allDay: true, kind: "exception" });
     }
-    for (const key of offSlots) {
+    for (const [key, note] of offSlots) {
       const [date, hour] = key.split("T");
       const start = new Date(`${date}T${hour}:00:00`);
       const end = new Date(start.getTime() + 60 * 60 * 1000);
-      list.push({ title: "Закрыто", start, end, allDay: false, kind: "off" });
+      list.push({ title: note || "Занято", start, end, allDay: false, kind: "off" });
     }
     return list;
   }, [exceptions, offSlots]);
 
-  /** Клик по пустому слоту календаря.
+  /** Клик/протяжка по слоту календаря.
    *
    * - Month: создаёт исключение на весь день (выходной).
-   * - Week: закрывает конкретный час (status="off").
+   * - Week: выделенный диапазон разбивается на часы, но сначала спрашиваем
+   *   название (модальное окно) — см. savePendingOff.
    */
   async function onSelectSlot(slotInfo: SlotInfo) {
     resetMessages();
@@ -173,24 +206,56 @@ export default function ProfileSettings({ userId }: Props) {
       return;
     }
 
-    // Режим недели: закрываем конкретный час.
+    // Режим недели: протяжка выделяет диапазон — закрываем все часы в нём.
+    const hours = hoursInRange(slotInfo.start, slotInfo.end);
+    if (hours.length === 0) return;
+
     const iso = localIso(slotInfo.start);
-    const hour = slotInfo.start.getHours();
-    const key = `${iso}T${String(hour).padStart(2, "0")}`;
-    if (offSlots.has(key)) {
-      setMessage(`Час ${String(hour).padStart(2, "0")}:00 уже закрыт`);
+    const allOff = hours.every((h) => offSlots.has(`${iso}T${String(h).padStart(2, "0")}`));
+    if (allOff) {
+      setMessage(`Часы ${hours.map((h) => String(h).padStart(2, "0")).join(", ")}:00 уже заняты`);
       return;
     }
+
+    // Спрашиваем название перед сохранением.
+    setOffNote("");
+    setPendingOff({ date: iso, hours });
+  }
+
+  /** Сохраняет закрытие часов из модального окна (с названием).
+   *
+   * Часы закрываются одним bulk-запросом, после успеха слоты перезагружаются
+   * с бэкенда — название (note) сразу появляется в календаре.
+   */
+  async function savePendingOff(e?: FormEvent) {
+    e?.preventDefault();
+    if (!pendingOff) return;
+    const { date, hours } = pendingOff;
+    const note = offNote.trim();
     setCalendarBusy(true);
+    resetMessages();
     try {
-      await closeSlot({ date: iso, hour });
-      setOffSlots((prev) => new Set(prev).add(key));
-      setMessage(`Час ${iso} ${String(hour).padStart(2, "0")}:00 закрыт для брони`);
+      await closeSlotsBulk({ date, hours, note: note || null });
+      setPendingOff(null);
+      setOffNote("");
+      setMessage(
+        hours.length === 1
+          ? `Час ${date} ${String(hours[0]).padStart(2, "0")}:00 занят${note ? `: ${note}` : ""}`
+          : `Занято часов: ${hours.length} (${date})${note ? ` — ${note}` : ""}`,
+      );
+      // Перезагружаем слоты, чтобы состояние точно совпало с бэкендом.
+      await loadCalendar();
     } catch (err) {
       setError(extractError(err));
     } finally {
       setCalendarBusy(false);
     }
+  }
+
+  /** Отменяет ввод названия (часы не закрываются). */
+  function cancelPendingOff() {
+    setPendingOff(null);
+    setOffNote("");
   }
 
   /** Стиль события: выходные — красные, закрытые часы — серые. */
@@ -322,7 +387,7 @@ export default function ProfileSettings({ userId }: Props) {
         <p className="text-sm text-gray-500 mb-4">
           {view === "month"
             ? "Клик по дню — сделать его выходным (весь день, красный)."
-            : `Клик по часу (${WORK_START_HOUR}:00–${WORK_END_HOUR}:00) — закрыть его для бронирования.`}
+            : `Протяните мышью по часам (${WORK_START_HOUR}:00–${WORK_END_HOUR}:00) — откроется окно с названием, все выделенные часы станут занятыми.`}
         </p>
 
         <div style={{ height: 600 }}>
@@ -366,10 +431,54 @@ export default function ProfileSettings({ userId }: Props) {
           </span>
           <span className="flex items-center gap-1">
             <span className="inline-block h-3 w-3 rounded bg-gray-400" />
-            закрытый час
+            занятый час (с названием)
           </span>
         </div>
       </section>
+
+      {/* Модальное окно: название занятых часов (протяжка по календарю) */}
+      {pendingOff && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={savePendingOff}
+            className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl space-y-4"
+          >
+            <h3 className="text-lg font-semibold text-gray-900">Название занятых часов</h3>
+            <p className="text-sm text-gray-600">
+              {pendingOff.date}, часы:{" "}
+              {pendingOff.hours.map((h) => String(h).padStart(2, "0")).join(", ")}
+            </p>
+            <input
+              autoFocus
+              value={offNote}
+              onChange={(e) => setOffNote(e.target.value)}
+              placeholder="Например, Обед"
+              maxLength={500}
+              className={`${inputClass} w-full`}
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={cancelPendingOff}
+                className="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                disabled={calendarBusy}
+                className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {calendarBusy ? "Сохранение…" : "Сохранить"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

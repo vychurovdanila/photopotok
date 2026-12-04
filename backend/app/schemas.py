@@ -244,20 +244,54 @@ class ScheduleExceptionOut(BaseModel):
     is_full_day: bool
 
 
+class OffSlotItem(BaseModel):
+    """Один закрываемый час внутри bulk-запроса: hour (0..23) + необязательная заметка."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    hour: int = Field(ge=0, le=23)
+    note: str | None = Field(default=None, max_length=500)
+
+
 class OffSlotCreate(BaseModel):
     """Тело POST /availability/slots/off — закрыть конкретный час для брони.
 
-    date — дата в формате YYYY-MM-DD, hour — целый час начала (0..23).
+    date — дата в формате YYYY-MM-DD, hour — целый час начала (0..23),
+    note — необязательное название занятого часа (например, «Обед»).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     date: date
     hour: int = Field(ge=0, le=23)
+    note: str | None = Field(default=None, max_length=500)
+
+
+class SlotsOffCreate(BaseModel):
+    """Тело POST /availability/slots/off/bulk — закрыть несколько часов одной даты.
+
+    hours — список часов (0..23) без повторов; note применяется ко всем часам.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    date: date
+    hours: list[int] = Field(min_length=1, max_length=24)
+    note: str | None = Field(default=None, max_length=500)
+
+    @field_validator("hours")
+    @classmethod
+    def _check_hours(cls, value: list[int]) -> list[int]:
+        for hour in value:
+            if hour < 0 or hour > 23:
+                raise ValueError("hour должен быть в диапазоне 0..23")
+        if len(set(value)) != len(value):
+            raise ValueError("Часы не должны повторяться")
+        return value
 
 
 class SlotOut(BaseModel):
-    """Представление часового слота: id + интервал времени + статус."""
+    """Представление часового слота: id + интервал времени + статус + заметка."""
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -265,6 +299,7 @@ class SlotOut(BaseModel):
     start_time: datetime
     end_time: datetime
     status: AvailabilityStatus
+    note: str | None = None
 
 
 class SlotsRangeQuery(BaseModel):

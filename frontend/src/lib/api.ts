@@ -238,6 +238,8 @@ export interface OwnerSlot {
   start_time: string;
   end_time: string;
   status: "free" | "booked" | "off";
+  /** Название занятого часа (видно только владельцу). */
+  note?: string | null;
 }
 
 /** Свои слоты за период (владельца из токена): GET /availability/slots/me. */
@@ -363,6 +365,16 @@ export async function getExceptions(): Promise<Exception[]> {
 export interface OffSlotCreate {
   date: string;
   hour: number;
+  /** Название занятого часа (например, «Обед»). */
+  note?: string | null;
+}
+
+/** Тело POST /availability/slots/off/bulk — закрыть пачку часов одной даты. */
+export interface SlotsOffBulkCreate {
+  date: string;
+  hours: number[];
+  /** Название применяется ко всем часам пачки. */
+  note?: string | null;
 }
 
 /** Слот календаря владельца (ответ POST /availability/slots/off). */
@@ -371,18 +383,35 @@ export interface OffSlotResult {
   start_time: string;
   end_time: string;
   status: "free" | "booked" | "off";
+  note?: string | null;
 }
 
 /** Закрывает конкретный час для бронирования (status="off").
  *
- * Используется календарём (режим «Неделя»). Дата нормализуется к "YYYY-MM-DD".
+ * Используется календарём (режим «Неделя»). Дата нормализуется к "YYYY-MM-DD",
+ * note — название занятого часа (сохраняется на бэкенде).
  */
 export async function closeSlot(payload: OffSlotCreate): Promise<OffSlotResult> {
   const body: OffSlotCreate = {
     date: toDateString(payload.date),
     hour: payload.hour,
+    note: payload.note ?? null,
   };
   const { data } = await api.post<OffSlotResult>("/availability/slots/off", body);
+  return data;
+}
+
+/** Закрывает несколько часов одной даты одним запросом: POST /availability/slots/off/bulk.
+ *
+ * Используется протяжкой (drag-and-drop) по сетке недели в календаре.
+ */
+export async function closeSlotsBulk(payload: SlotsOffBulkCreate): Promise<OffSlotResult[]> {
+  const body: SlotsOffBulkCreate = {
+    date: toDateString(payload.date),
+    hours: payload.hours,
+    note: payload.note ?? null,
+  };
+  const { data } = await api.post<OffSlotResult[]>("/availability/slots/off/bulk", body);
   return data;
 }
 
