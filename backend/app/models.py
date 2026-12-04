@@ -160,7 +160,8 @@ class Contact(Base):
 class Product(Base):
     """Услуга владельца календаря (площадка/специалист): название + длительность.
 
-    duration_hours задаёт, сколько часов занимает слот под эту услугу.
+    duration_hours задаёт, сколько часов занимает слот под эту услугу
+    (дробное значение допустимо, например 1.5 часа).
     """
 
     __tablename__ = "products"
@@ -173,7 +174,7 @@ class Product(Base):
         index=True,
     )
     name: Mapped[str] = mapped_column(String(200), nullable=False)
-    duration_hours: Mapped[int] = mapped_column(Integer, nullable=False)
+    duration_hours: Mapped[float] = mapped_column(Float, nullable=False)
 
     owner: Mapped[User] = relationship("User", backref="products")
 

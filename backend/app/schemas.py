@@ -194,7 +194,7 @@ class ProductCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=200)
-    duration_hours: int = Field(gt=0, le=24)
+    duration_hours: float = Field(gt=0, le=24)
 
 
 class ProductOut(BaseModel):
@@ -204,7 +204,7 @@ class ProductOut(BaseModel):
 
     id: int
     name: str
-    duration_hours: int
+    duration_hours: float
 
 
 class ScheduleCreate(BaseModel):
@@ -289,7 +289,8 @@ class FreeSlotOut(BaseModel):
 class SearchRequest(BaseModel):
     """Параметры поиска непрерывного свободного интервала.
 
-    duration_hours НЕ принимается — длительность берётся из Product.duration_hours.
+    duration_hours — необязательная ручная длительность (float).
+    Если не задана, длительность берётся из Product.duration_hours.
     start_hour — целый час начала (0..23).
     """
 
@@ -298,6 +299,7 @@ class SearchRequest(BaseModel):
     product_id: int = Field(gt=0)
     date: date
     start_hour: int = Field(ge=0, le=23)
+    duration_hours: float | None = Field(default=None, gt=0, le=24)
 
 
 class BookingCreate(BaseModel):

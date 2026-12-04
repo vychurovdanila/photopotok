@@ -19,6 +19,8 @@ export default function Search() {
   const [productId, setProductId] = useState<number | "">("");
   const [date, setDate] = useState("");
   const [startHour, setStartHour] = useState(0);
+  const [durationMode, setDurationMode] = useState<"product" | "manual">("product");
+  const [manualDuration, setManualDuration] = useState("3");
   const [results, setResults] = useState<FreeSlot[] | null>(null);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -27,6 +29,15 @@ export default function Search() {
   const [bookingId, setBookingId] = useState<number | null>(null);
 
   const selectedProduct = products.find((p) => p.id === productId) ?? null;
+
+  /** Длительность для текущего режима: из продукта или введённая вручную. */
+  function resolveDuration(): number | null {
+    if (durationMode === "manual") {
+      const value = Number(manualDuration);
+      return Number.isFinite(value) && value > 0 ? value : null;
+    }
+    return selectedProduct ? selectedProduct.duration_hours : null;
+  }
 
   const loadBookings = useCallback(() => {
     getMyBookings()
@@ -53,12 +64,17 @@ export default function Search() {
       setError("Выберите дату");
       return;
     }
+    const duration = resolveDuration();
+    if (duration === null) {
+      setError("Укажите корректную длительность (часы)");
+      return;
+    }
     setError(null);
     setMessage(null);
     setResults(null);
     setLoading(true);
     try {
-      const data = await searchFree(productId, date, startHour);
+      const data = await searchFree(productId, date, startHour, durationMode === "manual" ? duration : undefined);
       setResults(data);
     } catch (err) {
       setError(extractError(err));
@@ -72,6 +88,11 @@ export default function Search() {
       setError("Выберите продукт");
       return;
     }
+    const duration = resolveDuration();
+    if (duration === null) {
+      setError("Укажите корректную длительность (часы)");
+      return;
+    }
     setError(null);
     setMessage(null);
     setBookingId(targetId);
@@ -80,11 +101,11 @@ export default function Search() {
         target_id: targetId,
         product_id: productId,
         start_time: `${date}T${String(startHour).padStart(2, "0")}:00:00`,
-        duration_hours: selectedProduct.duration_hours,
+        duration_hours: duration,
       });
       setMessage(`Заявка к #${targetId} на ${date} ${startHour}:00 отправлена`);
       // Слот зарезервирован — обновляем список результатов и брони.
-      const data = await searchFree(productId, date, startHour);
+      const data = await searchFree(productId, date, startHour, durationMode === "manual" ? duration : undefined);
       setResults(data);
       loadBookings();
     } catch (err) {
@@ -110,7 +131,7 @@ export default function Search() {
     <section className="rounded-xl bg-white shadow p-6">
       <h2 className="text-lg font-semibold text-gray-900 mb-4">Поиск свободных</h2>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
         <label className="flex flex-col gap-1 text-sm text-gray-700">
           Мой продукт
           <select
@@ -151,6 +172,41 @@ export default function Search() {
             ))}
           </select>
         </label>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-4 mb-4">
+        <span className="text-sm text-gray-700">Длительность:</span>
+        <label className="flex items-center gap-2 text-sm text-gray-700">
+          <input
+            type="radio"
+            name="duration-mode"
+            checked={durationMode === "product"}
+            onChange={() => setDurationMode("product")}
+          />
+          По продукту
+        </label>
+        <label className="flex items-center gap-2 text-sm text-gray-700">
+          <input
+            type="radio"
+            name="duration-mode"
+            checked={durationMode === "manual"}
+            onChange={() => setDurationMode("manual")}
+          />
+          Своя длительность
+        </label>
+        {durationMode === "manual" && (
+          <label className="flex items-center gap-2 text-sm text-gray-700">
+            Часы
+            <input
+              type="number"
+              min={0.5}
+              step={0.5}
+              value={manualDuration}
+              onChange={(e) => setManualDuration(e.target.value)}
+              className="w-24 rounded border border-gray-300 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            />
+          </label>
+        )}
       </div>
 
       <button

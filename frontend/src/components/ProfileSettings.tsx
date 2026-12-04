@@ -3,7 +3,6 @@ import {
   createException,
   createProduct,
   extractError,
-  generateSlots,
   getProducts,
   Product,
   ScheduleCreate,
@@ -51,15 +50,14 @@ export default function ProfileSettings({ userId }: Props) {
   const [startHour, setStartHour] = useState(9);
   const [endHour, setEndHour] = useState(18);
   const [scheduleBusy, setScheduleBusy] = useState(false);
+  /** Чекбокс «Применить ко всем рабочим дням (Пн-Пт)» при добавлении правила. */
+  const [applyToWeekdays, setApplyToWeekdays] = useState(false);
 
   // --- Исключения -----------------------------------------------------------
   const [exceptionDate, setExceptionDate] = useState("");
   const [isFullDay, setIsFullDay] = useState(true);
   const [exceptions, setExceptions] = useState<{ date: string; is_full_day: boolean }[]>([]);
   const [exceptionsBusy, setExceptionsBusy] = useState(false);
-
-  // --- Генерация слотов -----------------------------------------------------
-  const [generateBusy, setGenerateBusy] = useState(false);
 
   const loadProducts = useCallback(() => {
     getProducts(userId)
@@ -110,15 +108,23 @@ export default function ProfileSettings({ userId }: Props) {
       setError("Конец рабочего дня должен быть позже начала");
       return;
     }
-    if (schedule.some((r) => r.day_of_week === dayOfWeek)) {
-      setError("Для этого дня правило уже добавлено — удалите старое");
+    // Дни для добавления: один выбранный или Пн-Пт (0..4) при включённом чекбоксе.
+    const days = applyToWeekdays ? [0, 1, 2, 3, 4] : [dayOfWeek];
+    const taken = days.filter((d) => schedule.some((r) => r.day_of_week === d));
+    if (taken.length === days.length) {
+      setError(
+        applyToWeekdays
+          ? "Для всех рабочих дней (Пн-Пт) правила уже добавлены — удалите старые"
+          : "Для этого дня правило уже добавлено — удалите старое",
+      );
       return;
     }
-    setScheduleRules((prev) =>
-      [...prev, { day_of_week: dayOfWeek, start_hour: startHour, end_hour: endHour }].sort(
-        (a, b) => a.day_of_week - b.day_of_week,
-      ),
-    );
+    setScheduleRules((prev) => {
+      // Заменяем существующие правила для выбранных дней новыми значениями.
+      const rest = prev.filter((r) => !days.includes(r.day_of_week));
+      const added = days.map((d) => ({ day_of_week: d, start_hour: startHour, end_hour: endHour }));
+      return [...rest, ...added].sort((a, b) => a.day_of_week - b.day_of_week);
+    });
   }
 
   function removeScheduleRule(day: number) {
@@ -167,20 +173,6 @@ export default function ProfileSettings({ userId }: Props) {
       setError(extractError(err));
     } finally {
       setExceptionsBusy(false);
-    }
-  }
-
-  // Генерация слотов по текущим правилам.
-  async function onGenerate() {
-    resetMessages();
-    setGenerateBusy(true);
-    try {
-      await generateSlots();
-      setMessage("Слоты сгенерированы");
-    } catch (err) {
-      setError(extractError(err));
-    } finally {
-      setGenerateBusy(false);
     }
   }
 
@@ -287,6 +279,16 @@ export default function ProfileSettings({ userId }: Props) {
           </button>
         </form>
 
+        <label className="flex items-center gap-2 text-sm text-gray-700 mb-5">
+          <input
+            type="checkbox"
+            checked={applyToWeekdays}
+            onChange={(e) => setApplyToWeekdays(e.target.checked)}
+            className="h-4 w-4"
+          />
+          Применить ко всем рабочим дням (Пн-Пт)
+        </label>
+
         {schedule.length === 0 ? (
           <p className="text-sm text-gray-500">Правил графика нет</p>
         ) : (
@@ -372,21 +374,6 @@ export default function ProfileSettings({ userId }: Props) {
             ))}
           </ul>
         )}
-      </section>
-
-      {/* Генерация слотов */}
-      <section className="rounded-xl bg-white shadow p-6">
-        <h2 className="text-lg font-semibold text-gray-900 mb-2">Слоты</h2>
-        <p className="text-sm text-gray-600 mb-4">
-          Слоты формируются из ваших продуктов и графика с учётом выходных.
-        </p>
-        <button
-          onClick={onGenerate}
-          disabled={generateBusy}
-          className="rounded bg-green-600 text-white px-4 py-2 font-medium hover:bg-green-700 disabled:opacity-50"
-        >
-          {generateBusy ? "…" : "Сгенерировать слоты"}
-        </button>
       </section>
     </div>
   );

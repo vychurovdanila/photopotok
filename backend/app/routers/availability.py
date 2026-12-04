@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import math
 from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -135,7 +136,11 @@ def create_product(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Product:
-    """Создаёт услугу владельца (venue/specialist). owner_id берётся из токена."""
+    """Создаёт услугу владельца (venue/specialist). owner_id берётся из токена.
+
+    После создания услуги слоты владельца пересобираются автоматически
+    (чтобы изменения длительности/набора услуг сразу отражались в календаре).
+    """
     _require_calendar_owner(current_user)
 
     product = Product(
@@ -146,6 +151,9 @@ def create_product(
     db.add(product)
     db.commit()
     db.refresh(product)
+    # Автогенерация: создаём недостающие слоты по текущему расписанию владельца.
+    _generate_slots_for_owner(db, current_user.id)
+    db.commit()
     return product
 
 
@@ -177,7 +185,7 @@ def set_schedule(
     """Задаёт рабочее расписание владельца (дни недели + часы).
 
     Перезаписывает прежнее расписание: старые записи удаляются, новые создаются.
-    owner_id берётся из токена.
+    owner_id берётся из токена. После сохранения слоты генерируются автоматически.
     """
     _require_calendar_owner(current_user)
 
@@ -192,7 +200,10 @@ def set_schedule(
             )
         )
     db.commit()
-    return {"owner_id": current_user.id, "saved": len(payload)}
+    # Автогенерация: собираем слоты по новому расписанию (дубликаты не создаются).
+    created = _generate_slots_for_owner(db, current_user.id)
+    db.commit()
+    return {"owner_id": current_user.id, "saved": len(payload), "slots_created": created}
 
 
 @router.post("/exceptions", status_code=status.HTTP_201_CREATED)
@@ -387,11 +398,15 @@ def search_free_slots(
     product_id: int = Query(..., gt=0, description="id услуги (Product)."),
     date_: date = Query(..., alias="date", description="Дата поиска (YYYY-MM-DD)."),
     start_hour: int = Query(..., ge=0, le=23, description="Час начала (0..23)."),
+    duration_hours: float | None = Query(
+        None, gt=0, le=24, description="Ручная длительность в часах (иначе из продукта)."
+    ),
     db: Session = Depends(get_db),
 ) -> list[FreeSlotOut]:
     """Публичный поиск непрерывного свободного интервала под продукт.
 
-    Для продукта берётся duration_hours; интервал — [start_time, end_time),
+    Длительность: если передан query-параметр duration_hours, берётся он,
+    иначе — из продукта (Product.duration_hours). Интервал — [start_time, end_time),
     где start_time = date + start_hour, end_time = start_time + duration_hours.
 
     Цель (venue/specialist, approved) подходит, если:
@@ -404,8 +419,13 @@ def search_free_slots(
     if product is None:
         return []
 
+    # Ручная длительность имеет приоритет над длительностью продукта.
+    effective_hours: float = duration_hours if duration_hours is not None else product.duration_hours
+    # Число часовых слотов, которое должен покрыть непрерывный интервал.
+    required_slots = max(1, math.ceil(effective_hours))
+
     start_time = datetime.combine(date_, time(hour=start_hour), tzinfo=timezone.utc)
-    end_time = start_time + timedelta(hours=product.duration_hours)
+    end_time = start_time + timedelta(hours=effective_hours)
 
     owner_ids = db.scalars(
         select(Product.owner_id).where(Product.id == product_id)
@@ -431,8 +451,8 @@ def search_free_slots(
             )
         ).all()
 
-        # Непрерывность: ровно product.duration_hours подряд без пропусков.
-        if len(free_slots) != product.duration_hours:
+        # Непрерывность: покрыто ровно требуемое число часовых слотов без пропусков.
+        if len(free_slots) != required_slots:
             continue
 
         result.append(

@@ -156,15 +156,22 @@ export interface BookingCreate {
 
 /**
  * Ищет свободную цель (площадку/специалиста) под продукт на дату и час начала.
- * GET /availability/search?product_id&date&start_hour
+ * Если durationHours задан вручную — он имеет приоритет над длительностью продукта.
+ * GET /availability/search?product_id&date&start_hour[&duration_hours]
  */
 export async function searchFree(
   productId: number,
   date: string,
   startHour: number,
+  durationHours?: number,
 ): Promise<FreeSlot[]> {
   const { data } = await api.get<FreeSlot[]>("/availability/search", {
-    params: { product_id: productId, date, start_hour: startHour },
+    params: {
+      product_id: productId,
+      date,
+      start_hour: startHour,
+      ...(durationHours != null ? { duration_hours: durationHours } : {}),
+    },
   });
   return data;
 }
@@ -184,6 +191,24 @@ export async function getMyBookings(): Promise<Booking[]> {
 /** Отменяет заявку фотографа: PATCH /bookings/{id}/cancel. */
 export async function cancelBooking(id: number): Promise<Booking> {
   const { data } = await api.patch<Booking>(`/bookings/${id}/cancel`);
+  return data;
+}
+
+/** Входящие заявки к специалисту/площадке (владельца из токена): GET /bookings/incoming. */
+export async function getIncomingBookings(): Promise<Booking[]> {
+  const { data } = await api.get<Booking[]>("/bookings/incoming");
+  return data;
+}
+
+/** Подтверждает входящую заявку: PATCH /bookings/{id}/confirm. */
+export async function confirmBooking(id: number): Promise<Booking> {
+  const { data } = await api.patch<Booking>(`/bookings/${id}/confirm`);
+  return data;
+}
+
+/** Отклоняет входящую заявку (слоты освобождаются): PATCH /bookings/{id}/reject. */
+export async function rejectBooking(id: number): Promise<Booking> {
+  const { data } = await api.patch<Booking>(`/bookings/${id}/reject`);
   return data;
 }
 
