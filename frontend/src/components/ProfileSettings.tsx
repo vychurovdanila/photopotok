@@ -1,103 +1,38 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { Calendar, dayjsLocalizer, SlotInfo, View } from "react-big-calendar";
 import dayjs from "dayjs";
 import "dayjs/locale/ru";
-import "react-big-calendar/lib/css/react-big-calendar.css";
+import CalendarGrid, { BusyDay, localIso } from "./CalendarGrid";
 import {
-  closeSlotsBulk,
   createException,
   createProduct,
   extractError,
   getExceptions,
-  getMySlots,
   getProducts,
   Product,
 } from "../lib/api";
 
 dayjs.locale("ru");
 
-/** Локалайзер react-big-calendar на основе dayjs (локаль ru). */
-const localizer = dayjsLocalizer(dayjs);
-
 const inputClass =
   "rounded border border-gray-200 bg-white px-3 py-2 focus:outline-none focus:ring-1 focus:ring-gray-900 focus:border-gray-900";
 
-/** Рабочие часы по умолчанию для сетки недели (включительно start, исключительно end). */
-const WORK_START_HOUR = 9;
-const WORK_END_HOUR = 18;
-
-/** Локальная дата (без сдвига UTC) в формате YYYY-MM-DD. */
-function localIso(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
-/** Список локальных дат YYYY-MM-DD, покрывающий выделенный диапазон дней.
- *
- * В react-big-calendar протяжка в режиме «Месяц» даёт start..end, где end —
- * эксклюзивная граница (следующие сутки). Поэтому последний день — end минус
- * одни сутки. Одиночный клик даёт start === end.
- */
+/** Список локальных дат YYYY-MM-DD, покрывающий выделенный диапазон дней (включительно). */
 function daysInRange(start: Date, end: Date): string[] {
   const days: string[] = [];
-  const cursor = new Date(start);
-  cursor.setHours(0, 0, 0, 0);
-  // Эксклюзивная граница: если end — полночь следующего дня, последний день = end-1.
-  const last = new Date(end.getTime());
-  last.setHours(0, 0, 0, 0);
-  if (last.getTime() > cursor.getTime()) last.setDate(last.getDate() - 1);
+  const lo = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+  const hi = new Date(end.getFullYear(), end.getMonth(), end.getDate());
+  const from = lo.getTime() <= hi.getTime() ? lo : hi;
+  const to = lo.getTime() <= hi.getTime() ? hi : lo;
   // Защита от бесконечного цикла на некорректном диапазоне (не более 366 дней).
-  for (let i = 0; i < 366 && cursor.getTime() <= last.getTime(); i += 1) {
+  const cursor = new Date(from);
+  for (let i = 0; i < 366 && cursor.getTime() <= to.getTime(); i += 1) {
     days.push(localIso(cursor));
     cursor.setDate(cursor.getDate() + 1);
   }
-  if (days.length === 0) days.push(localIso(start));
   return days;
 }
 
-/** Часы (0..23), которые покрывает выделенный диапазон start..end.
- *
- * Протяжка в react-big-calendar даёт интервал; час попадает в набор, если его
- * начало лежит внутри диапазона. Минимум — один час (клик без протяжки).
- */
-function hoursInRange(start: Date, end: Date): number[] {
-  const hours = new Set<number>();
-  const cursor = new Date(start);
-  cursor.setMinutes(0, 0, 0);
-  const limit = end.getTime();
-  // Защита от бесконечного цикла на некорректном диапазоне.
-  for (let i = 0; i < 24 && cursor.getTime() < limit; i += 1) {
-    hours.add(cursor.getHours());
-    cursor.setHours(cursor.getHours() + 1);
-  }
-  if (hours.size === 0) hours.add(start.getHours());
-  return [...hours].sort((a, b) => a - b);
-}
-
-/** Событие календаря react-big-calendar. */
-interface CalEvent {
-  title: string;
-  start: Date;
-  end: Date;
-  allDay: boolean;
-  /** Тип события: выходной (весь день) или закрытый час. */
-  kind: "exception" | "off";
-}
-
-/** Запрос на закрытие часов, ожидающий ввода названия в модальном окне. */
-interface PendingOffRequest {
-  /** Локальная дата YYYY-MM-DD. */
-  date: string;
-  /** Набор целых часов (0..23), которые нужно закрыть. */
-  hours: number[];
-}
-
-/** Запрос на создание выходных (весь день), ожидающий ввода названия.
- *
- * Диапазон из react-big-calendar в режиме «Месяц»: протяжка по нескольким дням.
- */
+/** Запрос на создание выходных (весь день), ожидающий ввода названия. */
 interface PendingHolidayRequest {
   /** Упорядоченный список дат YYYY-MM-DD, покрывающих выделение. */
   days: string[];
@@ -109,7 +44,7 @@ interface Props {
 
 /**
  * Настройки специалиста/площадки/фотографа:
- * продукты (услуги) и календарь (react-big-calendar).
+ * продукты (услуги) и календарь (собственный CalendarGrid).
  *
  * Режим «Месяц»: клик по дню создаёт выходной на весь день (исключение).
  * Режим «Неделя»: клик по часу закрывает его для бронирования (слот status="off").
@@ -124,25 +59,17 @@ export default function ProfileSettings({ userId }: Props) {
   const [duration, setDuration] = useState("1");
   const [productsBusy, setProductsBusy] = useState(false);
 
-  // --- Календарь (react-big-calendar) --------------------------------------
-  /** Текущий вид календаря: месяц или неделя. */
-  const [view, setView] = useState<View>("month");
-  /** Дата, вокруг которой строится текущее представление календаря. */
+  // --- Календарь (собственный CalendarGrid) --------------------------------
+  /** Дата, вокруг которой строится текущий месяц. */
   const [cursorDate, setCursorDate] = useState(() => new Date());
   /** Выходные (исключения). Любой выходной = весь день. */
   const [exceptions, setExceptions] = useState<{ date: string; is_full_day: boolean }[]>([]);
-  /** Закрытые часы (слоты со статусом "off"): ключ "YYYY-MM-DDTHH" -> название. */
-  const [offSlots, setOffSlots] = useState<Map<string, string>>(new Map());
   const [calendarBusy, setCalendarBusy] = useState(false);
-  /** Запрос на закрытие часов, ожидающий название (модальное окно). */
-  const [pendingOff, setPendingOff] = useState<PendingOffRequest | null>(null);
-  /** Черновик названия в модальном окне. */
-  const [offNote, setOffNote] = useState("");
   /** Запрос на создание выходных диапазоном (модальное окно «Название»). */
   const [pendingHoliday, setPendingHoliday] = useState<PendingHolidayRequest | null>(null);
   /** Черновик названия выходных. */
   const [holidayNote, setHolidayNote] = useState("");
-  /** Названия выходных по дате YYYY-MM-DD (для заголовка события в календаре). */
+  /** Названия выходных по дате YYYY-MM-DD (для метки дня в календаре). */
   const [holidayNotes, setHolidayNotes] = useState<Map<string, string>>(new Map());
 
   const loadProducts = useCallback(async () => {
@@ -160,26 +87,10 @@ export default function ProfileSettings({ userId }: Props) {
     loadProducts();
   }, [loadProducts]);
 
-  /** Загружает выходные и закрытые часы для календаря. */
+  /** Загружает выходные для календаря. */
   const loadCalendar = useCallback(() => {
-    getExceptions()
+    return getExceptions()
       .then(setExceptions)
-      .catch((err) => setError(extractError(err)));
-    // Слоты владельца за 30 дней вперёд: из них берём только status="off".
-    const from = localIso(new Date());
-    const to = localIso(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000));
-    return getMySlots(from, to)
-      .then((slots) => {
-        const map = new Map<string, string>();
-        for (const s of slots) {
-          if (s.status !== "off") continue;
-          const d = new Date(s.start_time);
-          const hour = String(d.getHours()).padStart(2, "0");
-          // Название часа (note) показываем вместо «Закрыто».
-          map.set(`${localIso(d)}T${hour}`, (s.note ?? "").trim());
-        }
-        setOffSlots(map);
-      })
       .catch((err) => setError(extractError(err)));
   }, []);
 
@@ -193,66 +104,35 @@ export default function ProfileSettings({ userId }: Props) {
     [exceptions],
   );
 
-  /** События для react-big-calendar: выходные (allDay) + закрытые часы. */
-  const events = useMemo<CalEvent[]>(() => {
-    const list: CalEvent[] = [];
-    for (const ex of exceptions) {
-      if (!ex.is_full_day) continue;
-      const start = new Date(`${ex.date}T00:00:00`);
-      const end = new Date(`${ex.date}T23:59:59`);
-      const title = holidayNotes.get(ex.date)?.trim() || "Выходной";
-      list.push({ title, start, end, allDay: true, kind: "exception" });
-    }
-    for (const [key, note] of offSlots) {
-      const [date, hour] = key.split("T");
-      const start = new Date(`${date}T${hour}:00:00`);
-      const end = new Date(start.getTime() + 60 * 60 * 1000);
-      list.push({ title: note || "Занято", start, end, allDay: false, kind: "off" });
-    }
-    return list;
-  }, [exceptions, offSlots, holidayNotes]);
+  /** Занятые дни для CalendarGrid: дата + метка (название выходных). */
+  const busyDays = useMemo<BusyDay[]>(
+    () =>
+      exceptions
+        .filter((x) => x.is_full_day)
+        .map((x) => ({ date: x.date, label: holidayNotes.get(x.date)?.trim() || "" })),
+    [exceptions, holidayNotes],
+  );
 
-  /** Клик/протяжка по слоту календаря.
+  /** Клик/протяжка по дням календаря.
    *
-   * - Month: выделенный диапазон дней становится выходными (весь день). Сначала
-   *   спрашиваем название (модальное окно) — см. savePendingHoliday.
-   * - Week: выделенный диапазон разбивается на часы, но сначала спрашиваем
-   *   название (модальное окно) — см. savePendingOff.
+   * Выделенный диапазон дней становится выходными (весь день). Сначала
+   * спрашиваем название (модальное окно) — см. savePendingHoliday.
    */
-  async function onSelectSlot(slotInfo: SlotInfo) {
+  function onSelectRange(start: Date, end: Date) {
     resetMessages();
-    // В режиме месяца — выходной на весь день (для каждого дня выделения).
-    if (view === "month") {
-      const days = daysInRange(slotInfo.start, slotInfo.end);
-      if (days.length === 0) return;
-      // Если все выделенные дни уже выходные — предлагаем снять их (локально).
-      if (days.every((d) => busyDates.has(d))) {
-        setExceptions((prev) => prev.filter((x) => !days.includes(x.date)));
-        setMessage(
-          days.length === 1 ? `Выходной ${days[0]} снят (локально)` : `Выходные сняты (локально)`,
-        );
-        return;
-      }
-      // Спрашиваем название перед сохранением (для одного дня и диапазона).
-      setHolidayNote("");
-      setPendingHoliday({ days });
+    const days = daysInRange(start, end);
+    if (days.length === 0) return;
+    // Если все выделенные дни уже выходные — снимаем их (локально).
+    if (days.every((d) => busyDates.has(d))) {
+      setExceptions((prev) => prev.filter((x) => !days.includes(x.date)));
+      setMessage(
+        days.length === 1 ? `Выходной ${days[0]} снят (локально)` : "Выходные сняты (локально)",
+      );
       return;
     }
-
-    // Режим недели: протяжка выделяет диапазон — закрываем все часы в нём.
-    const hours = hoursInRange(slotInfo.start, slotInfo.end);
-    if (hours.length === 0) return;
-
-    const iso = localIso(slotInfo.start);
-    const allOff = hours.every((h) => offSlots.has(`${iso}T${String(h).padStart(2, "0")}`));
-    if (allOff) {
-      setMessage(`Часы ${hours.map((h) => String(h).padStart(2, "0")).join(", ")}:00 уже заняты`);
-      return;
-    }
-
-    // Спрашиваем название перед сохранением.
-    setOffNote("");
-    setPendingOff({ date: iso, hours });
+    // Спрашиваем название перед сохранением (для одного дня и диапазона).
+    setHolidayNote("");
+    setPendingHoliday({ days });
   }
 
   /** Сохраняет выходные из модального окна (диапазон дней + название).
@@ -300,56 +180,6 @@ export default function ProfileSettings({ userId }: Props) {
   function cancelPendingHoliday() {
     setPendingHoliday(null);
     setHolidayNote("");
-  }
-
-  /** Сохраняет закрытие часов из модального окна (с названием).
-   *
-   * Часы закрываются одним bulk-запросом, после успеха слоты перезагружаются
-   * с бэкенда — название (note) сразу появляется в календаре.
-   */
-  async function savePendingOff(e?: FormEvent) {
-    e?.preventDefault();
-    if (!pendingOff) return;
-    const { date, hours } = pendingOff;
-    const note = offNote.trim();
-    setCalendarBusy(true);
-    resetMessages();
-    try {
-      await closeSlotsBulk({ date, hours, note: note || null });
-      setPendingOff(null);
-      setOffNote("");
-      setMessage(
-        hours.length === 1
-          ? `Час ${date} ${String(hours[0]).padStart(2, "0")}:00 занят${note ? `: ${note}` : ""}`
-          : `Занято часов: ${hours.length} (${date})${note ? ` — ${note}` : ""}`,
-      );
-      // Перезагружаем слоты, чтобы состояние точно совпало с бэкендом.
-      await loadCalendar();
-    } catch (err) {
-      setError(extractError(err));
-    } finally {
-      setCalendarBusy(false);
-    }
-  }
-
-  /** Отменяет ввод названия (часы не закрываются). */
-  function cancelPendingOff() {
-    setPendingOff(null);
-    setOffNote("");
-  }
-
-  /** Стиль события: монохром — выходные чуть темнее, закрытые часы светлее. */
-  function eventPropGetter(event: CalEvent) {
-    const isHoliday = event.kind === "exception";
-    const style: React.CSSProperties = {
-      backgroundColor: isHoliday ? "#e5e7eb" : "#f3f4f6",
-      border: "none",
-      borderLeft: `2px solid ${isHoliday ? "#111111" : "#9ca3af"}`,
-      borderRadius: "0.25rem",
-      color: "#111111",
-      fontSize: "0.75rem",
-    };
-    return { style };
   }
 
   function resetMessages() {
@@ -442,85 +272,32 @@ export default function ProfileSettings({ userId }: Props) {
         )}
       </section>
 
-      {/* Календарь (react-big-calendar): месяц — выходные, неделя — закрытые часы */}
+      {/* Календарь (собственный CalendarGrid): протяжка по дням создаёт выходные */}
       <section className="rounded-xl border border-gray-200 bg-white shadow-sm p-6">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setView("month")}
-              className={`px-4 py-1.5 text-sm ${
-                view === "month"
-                  ? "bg-white font-semibold text-gray-900"
-                  : "bg-white font-medium text-gray-500 hover:bg-gray-50"
-              }`}
-            >
-              Месяц
-            </button>
-            <button
-              type="button"
-              onClick={() => setView("week")}
-              className={`px-4 py-1.5 text-sm border-l border-gray-200 ${
-                view === "week"
-                  ? "bg-white font-semibold text-gray-900"
-                  : "bg-white font-medium text-gray-500 hover:bg-gray-50"
-              }`}
-            >
-              Неделя
-            </button>
-          </div>
-        </div>
         <p className="text-sm text-gray-500 mb-4">
-          {view === "month"
-            ? "Протяните мышью по дням (или кликните) — откроется окно с названием, выбранные дни станут выходными."
-            : `Протяните мышью по часам (${WORK_START_HOUR}:00–${WORK_END_HOUR}:00) — откроется окно с названием, все выделенные часы станут занятыми.`}
+          Протяните мышью по дням (или кликните) — откроется окно с названием, выбранные дни
+          станут выходными.
         </p>
 
-        <div style={{ height: 600 }}>
-          <Calendar
-            localizer={localizer}
-            events={events}
-            view={view}
-            views={["month", "week"]}
-            onView={(v) => setView(v)}
-            date={cursorDate}
-            onNavigate={(d) => setCursorDate(d)}
-            selectable
-            onSelectSlot={onSelectSlot}
-            eventPropGetter={eventPropGetter}
-            popup
-            startAccessor="start"
-            endAccessor="end"
-            style={{ height: "100%" }}
-            /* Прячем встроенный toolbar (Месяц/Неделя/День/Список) — используем свои кнопки. */
-            components={{ toolbar: () => null }}
-            messages={{
-              today: "Сегодня",
-              previous: "Назад",
-              next: "Вперёд",
-              month: "Месяц",
-              week: "Неделя",
-              day: "День",
-              agenda: "Список",
-              date: "Дата",
-              time: "Время",
-              event: "Событие",
-              noEventsInRange: "Нет событий в этом диапазоне",
-              showMore: (total: number) => `+${total} ещё`,
-            }}
-          />
-        </div>
+        <CalendarGrid
+          value={cursorDate}
+          onNavigate={setCursorDate}
+          busyDays={busyDays}
+          onSelectRange={onSelectRange}
+        />
 
         {calendarBusy && <p className="text-xs text-gray-500 mt-2">Сохранение…</p>}
 
         <div className="flex flex-wrap items-center gap-4 mt-4 text-xs text-gray-600">
           <span className="flex items-center gap-1">
-            <span className="inline-block h-3 w-3 rounded bg-gray-200 border-l-2 border-gray-900" />
+            <span
+              className="inline-block h-3 w-3 border border-gray-200"
+              style={{
+                backgroundImage:
+                  "repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 2px, #ffffff 2px, #ffffff 4px)",
+              }}
+            />
             выходной (весь день)
-          </span>
-          <span className="flex items-center gap-1">
-            <span className="inline-block h-3 w-3 rounded bg-gray-100 border-l-2 border-gray-400" />
-            занятый час (с названием)
           </span>
         </div>
       </section>
@@ -554,50 +331,6 @@ export default function ProfileSettings({ userId }: Props) {
               <button
                 type="button"
                 onClick={cancelPendingHoliday}
-                className="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
-              >
-                Отмена
-              </button>
-              <button
-                type="submit"
-                disabled={calendarBusy}
-                className="rounded bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-black disabled:opacity-50"
-              >
-                {calendarBusy ? "Сохранение…" : "Сохранить"}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Модальное окно: название занятых часов (протяжка по календарю) */}
-      {pendingOff && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-          role="dialog"
-          aria-modal="true"
-        >
-          <form
-            onSubmit={savePendingOff}
-            className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl space-y-4"
-          >
-            <h3 className="text-lg font-semibold text-gray-900">Название занятых часов</h3>
-            <p className="text-sm text-gray-600">
-              {pendingOff.date}, часы:{" "}
-              {pendingOff.hours.map((h) => String(h).padStart(2, "0")).join(", ")}
-            </p>
-            <input
-              autoFocus
-              value={offNote}
-              onChange={(e) => setOffNote(e.target.value)}
-              placeholder="Например, Обед"
-              maxLength={500}
-              className={`${inputClass} w-full`}
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={cancelPendingOff}
                 className="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
               >
                 Отмена
