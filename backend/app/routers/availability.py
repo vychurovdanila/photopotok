@@ -62,7 +62,8 @@ router = APIRouter(
 public_router = APIRouter(prefix="/availability", tags=["availability-public"])
 
 # Роли, которым разрешено вести календарь занятости.
-_CALENDAR_ROLES = (UserRole.venue, UserRole.specialist)
+# Фотограф тоже ведёт свой календарь и может создавать продукты (услуги).
+_CALENDAR_ROLES = (UserRole.venue, UserRole.specialist, UserRole.photographer)
 
 # Роли, чью занятость можно смотреть публично (фотографу).
 _PUBLIC_ROLES = (UserRole.venue, UserRole.specialist)
@@ -72,14 +73,14 @@ _GENERATE_DAYS = 30
 
 
 def _require_calendar_owner(current_user: User) -> None:
-    """Пропускает только venue/specialist, иначе 403.
+    """Пропускает venue/specialist/photographer, иначе 403.
 
-    Фотограф и админ календарь занятости не ведут.
+    Админ календарь занятости не ведёт.
     """
     if current_user.role not in _CALENDAR_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Календарь занятости доступен только площадкам и специалистам",
+            detail="Календарь занятости доступен только площадкам, специалистам и фотографам",
         )
 
 
@@ -140,7 +141,7 @@ def create_product(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Product:
-    """Создаёт услугу владельца (venue/specialist). owner_id берётся из токена.
+    """Создаёт услугу владельца (venue/specialist/photographer). owner_id — из токена.
 
     После создания услуги слоты владельца пересобираются автоматически
     (чтобы изменения длительности/набора услуг сразу отражались в календаре).
@@ -476,48 +477,82 @@ def close_slot_for_booking(
 
 @public_router.get("/search", response_model=list[FreeSlotOut])
 def search_free_slots(
-    product_id: int = Query(..., gt=0, description="id услуги (Product)."),
     date_: date = Query(..., alias="date", description="Дата поиска (YYYY-MM-DD)."),
     start_hour: int = Query(..., ge=0, le=23, description="Час начала (0..23)."),
+    product_id: int | None = Query(
+        None, gt=0, description="id услуги (Product). Необязателен, если задан duration_hours."
+    ),
     duration_hours: float | None = Query(
         None, gt=0, le=24, description="Ручная длительность в часах (иначе из продукта)."
     ),
     db: Session = Depends(get_db),
 ) -> list[FreeSlotOut]:
-    """Публичный поиск непрерывного свободного интервала под продукт.
+    """Публичный поиск непрерывного свободного интервала.
 
-    Длительность: если передан query-параметр duration_hours, берётся он,
-    иначе — из продукта (Product.duration_hours). Интервал — [start_time, end_time),
-    где start_time = date + start_hour, end_time = start_time + duration_hours.
+    Два режима:
+    - product_id задан: ищем среди владельцев этого продукта. Длительность —
+      duration_hours (если передан) либо Product.duration_hours;
+    - product_id не задан: длительность обязательна (duration_hours), ищем среди
+      ВСЕХ approved пользователей с подходящей ролью (venue/specialist/photographer).
 
-    Цель (venue/specialist, approved) подходит, если:
-    - у неё есть этот продукт (Product.owner_id == target.id);
-    - в интервале ровно duration_hours слотов (без «дыр») и все они free
+    Интервал — [start_time, end_time), где start_time = date + start_hour,
+    end_time = start_time + effective_hours.
+
+    Цель подходит, если:
+    - в интервале ровно required_slots слотов (без «дыр») и все они free
       с booking_id IS NULL.
     Возвращает target_id + role + name (часть email до @).
     """
-    product = db.get(Product, product_id)
-    if product is None:
-        return []
+    requested_product: Product | None = None
+    if product_id is not None:
+        requested_product = db.get(Product, product_id)
+        if requested_product is None:
+            return []
 
-    # Ручная длительность имеет приоритет над длительностью продукта.
-    effective_hours: float = duration_hours if duration_hours is not None else product.duration_hours
+    # Длительность: ручная имеет приоритет, иначе — из продукта.
+    if duration_hours is not None:
+        effective_hours: float = duration_hours
+    elif requested_product is not None:
+        effective_hours = requested_product.duration_hours
+    else:
+        # Без продукта и без ручной длительности искать нечего.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Укажите product_id или duration_hours",
+        )
+
     # Число часовых слотов, которое должен покрыть непрерывный интервал.
     required_slots = max(1, math.ceil(effective_hours))
 
     start_time = datetime.combine(date_, time(hour=start_hour), tzinfo=timezone.utc)
     end_time = start_time + timedelta(hours=effective_hours)
 
-    owner_ids = db.scalars(
-        select(Product.owner_id).where(Product.id == product_id)
-    ).all()
+    # Набор целевых владельцев: только те, у кого есть продукт (если он задан),
+    # иначе — все подходящие по роли/статусу пользователи.
+    if requested_product is not None:
+        owner_ids = list(
+            db.scalars(
+                select(Product.owner_id)
+                .where(Product.id == product_id)
+                .distinct()
+            ).all()
+        )
+    else:
+        owner_ids = list(
+            db.scalars(
+                select(User.id).where(
+                    User.role.in_(_CALENDAR_ROLES),
+                    User.status == UserStatus.approved,
+                )
+            ).all()
+        )
 
     result: list[FreeSlotOut] = []
     for owner_id in owner_ids:
         target = db.get(User, owner_id)
         if (
             target is None
-            or target.role not in _PUBLIC_ROLES
+            or target.role not in _CALENDAR_ROLES
             or target.status != UserStatus.approved
         ):
             continue

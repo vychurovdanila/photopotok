@@ -155,21 +155,22 @@ export interface BookingCreate {
 }
 
 /**
- * Ищет свободную цель (площадку/специалиста) под продукт на дату и час начала.
- * Если durationHours задан вручную — он имеет приоритет над длительностью продукта.
- * GET /availability/search?product_id&date&start_hour[&duration_hours]
+ * Ищет свободную цель (площадку/специалиста/фотографа) на дату и час начала.
+ * productId необязателен: если он не задан, бэкенд ищет по ручной длительности
+ * (durationHours) среди всех approved пользователей.
+ * GET /availability/search?[product_id]&date&start_hour[&duration_hours]
  */
 export async function searchFree(
-  productId: number,
   date: string,
   startHour: number,
+  productId?: number,
   durationHours?: number,
 ): Promise<FreeSlot[]> {
   const { data } = await api.get<FreeSlot[]>("/availability/search", {
     params: {
-      product_id: productId,
       date,
       start_hour: startHour,
+      ...(productId != null ? { product_id: productId } : {}),
       ...(durationHours != null ? { duration_hours: durationHours } : {}),
     },
   });

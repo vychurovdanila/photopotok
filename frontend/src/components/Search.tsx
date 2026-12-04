@@ -77,13 +77,10 @@ export default function Search() {
       );
       return;
     }
+    // В режиме «Своя длительность» продукт не обязателен: ищем по ручной
+    // длительности среди всех свободных. В режиме «По продукту» — продукт нужен.
     if (durationMode === "product" && productId === "") {
       setError("Выберите продукт");
-      return;
-    }
-    if (productId === "") {
-      // Бэкенд-поиск работает по продукту: без него искать нечего.
-      setError("Выберите продукт (поиск свободных привязан к продукту)");
       return;
     }
     setError(null);
@@ -91,7 +88,12 @@ export default function Search() {
     setResults(null);
     setLoading(true);
     try {
-      const data = await searchFree(productId, date, startHour, durationMode === "manual" ? duration : undefined);
+      const data = await searchFree(
+        date,
+        startHour,
+        productId !== "" ? productId : undefined,
+        durationMode === "manual" ? duration : undefined,
+      );
       setResults(data);
     } catch (err) {
       setError(extractError(err));
@@ -122,7 +124,12 @@ export default function Search() {
       });
       setMessage(`Заявка к #${targetId} на ${date} ${startHour}:00 отправлена`);
       // Слот зарезервирован — обновляем список результатов и брони.
-      const data = await searchFree(productId, date, startHour, durationMode === "manual" ? duration : undefined);
+      const data = await searchFree(
+        date,
+        startHour,
+        productId,
+        durationMode === "manual" ? duration : undefined,
+      );
       setResults(data);
       loadBookings();
     } catch (err) {

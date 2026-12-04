@@ -76,10 +76,15 @@ export default function ProfileSettings({ userId }: Props) {
   const [offSlots, setOffSlots] = useState<Set<string>>(new Set());
   const [calendarBusy, setCalendarBusy] = useState(false);
 
-  const loadProducts = useCallback(() => {
-    getProducts(userId)
-      .then(setProducts)
-      .catch((err) => setError(extractError(err)));
+  const loadProducts = useCallback(async () => {
+    try {
+      const list = await getProducts(userId);
+      setProducts(list);
+      return list;
+    } catch (err) {
+      setError(extractError(err));
+      return [];
+    }
   }, [userId]);
 
   useEffect(() => {
@@ -222,7 +227,9 @@ export default function ProfileSettings({ userId }: Props) {
       await createProduct({ name: productName.trim(), duration_hours: hours });
       setProductName("");
       setDuration("1");
-      loadProducts();
+      // Перезагружаем список продуктов, чтобы созданный сразу появился в UI.
+      await loadProducts();
+      setMessage(`Продукт «${productName.trim()}» добавлен`);
     } catch (err) {
       setError(extractError(err));
     } finally {
