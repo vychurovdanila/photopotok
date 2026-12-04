@@ -53,15 +53,27 @@ export default function Search() {
       .catch((err) => setError(extractError(err)));
   }, []);
 
-  useEffect(() => {
+  /** Загружает продукты пользователя. Вызывается при монтировании и при
+   * фокусе на списке — чтобы продукт, созданный в «Мои продукты» (соседняя
+   * панель Dashboard), сразу появился в выпадающем списке.
+   */
+  const loadProducts = useCallback(() => {
     getMyProducts()
       .then((list) => {
         setProducts(list);
-        if (list.length > 0) setProductId(list[0].id);
+        // Если текущий выбор недействителен — выбираем первый продукт.
+        setProductId((prev) => {
+          if (prev !== "" && list.some((p) => p.id === prev)) return prev;
+          return list.length > 0 ? list[0].id : "";
+        });
       })
       .catch((err) => setError(extractError(err)));
+  }, []);
+
+  useEffect(() => {
+    loadProducts();
     loadBookings();
-  }, [loadBookings]);
+  }, [loadProducts, loadBookings]);
 
   async function onSearch() {
     if (!date) {
@@ -161,6 +173,7 @@ export default function Search() {
           <select
             value={productId}
             onChange={(e) => setProductId(e.target.value ? Number(e.target.value) : "")}
+            onFocus={loadProducts}
             className="rounded border border-gray-200 bg-white px-3 py-2 focus:outline-none focus:ring-1 focus:ring-gray-900 focus:border-gray-900"
           >
             <option value="">— выберите —</option>
