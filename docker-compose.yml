@@ -19,8 +19,11 @@ services:
       # compose-сети (nginx проксирует на backend:8000). Оставлено по требованию.
       - "8000:8000"
     volumes:
-      # Постоянное хранилище для SQLite: файл БД переживает рестарт контейнера.
-      - backend_db:/app/photopotok.db
+      # Постоянное хранилище для SQLite: каталог /app/data переживает рестарт
+      # контейнера. Монтируем именно каталог (не файл): если монтировать файл,
+      # которого нет, Docker создаст его как директорию и SQLite упадёт.
+      # Путь к БД задаётся через DATABASE_URL (sqlite:////app/data/photopotok.db).
+      - backend_db:/app/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0) if urllib.request.urlopen('http://localhost:8000/health').status==200 else sys.exit(1)"]
@@ -41,5 +44,6 @@ services:
     restart: unless-stopped
 
 volumes:
-  # Файл SQLite (sqlite:////app/photopotok.db), сохраняется между перезапусками.
+  # Каталог с файлом SQLite (sqlite:////app/data/photopotok.db),
+  # сохраняется между перезапусками контейнера.
   backend_db:
