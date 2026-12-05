@@ -367,6 +367,14 @@ export async function getExceptions(): Promise<Exception[]> {
   return data;
 }
 
+/** Удаляет выходной (исключение) на дату: DELETE /availability/exceptions/{date}.
+ *
+ * Дата нормализуется к "YYYY-MM-DD" (требование бэкенда, ответ 204 No Content).
+ */
+export async function deleteException(date: string): Promise<void> {
+  await api.delete(`/availability/exceptions/${toDateString(date)}`);
+}
+
 /** Тело POST /availability/slots/off — закрыть конкретный час для брони. */
 export interface OffSlotCreate {
   date: string;

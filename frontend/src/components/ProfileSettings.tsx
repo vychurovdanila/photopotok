@@ -5,6 +5,7 @@ import CalendarGrid, { BusyDay, localIso } from "./CalendarGrid";
 import {
   createException,
   createProduct,
+  deleteException,
   Exception,
   extractError,
   getExceptions,
@@ -114,19 +115,32 @@ export default function ProfileSettings({ userId }: Props) {
 
   /** Клик/протяжка по дням календаря.
    *
-   * Выделенный диапазон дней становится выходными (весь день). Сначала
-   * спрашиваем название (модальное окно) — см. savePendingHoliday.
+   * Если все выделенные дни уже выходные — удаляем их на бэкенде
+   * (DELETE /availability/exceptions/{date}) и перезагружаем список.
+   * Иначе выделение становится выходными: сначала спрашиваем название
+   * (модальное окно) — см. savePendingHoliday.
    */
-  function onSelectRange(start: Date, end: Date) {
+  async function onSelectRange(start: Date, end: Date) {
     resetMessages();
     const days = daysInRange(start, end);
     if (days.length === 0) return;
-    // Если все выделенные дни уже выходные — снимаем их (локально).
+    // Если все выделенные дни уже выходные — снимаем их на бэкенде.
     if (days.every((d) => busyDates.has(d))) {
-      setExceptions((prev) => prev.filter((x) => !days.includes(x.date)));
-      setMessage(
-        days.length === 1 ? `Выходной ${days[0]} снят (локально)` : "Выходные сняты (локально)",
-      );
+      setCalendarBusy(true);
+      try {
+        await Promise.all(days.map((d) => deleteException(d)));
+        // Перезагружаем список исключений: единый источник правды — бэкенд.
+        await loadCalendar();
+        setMessage(
+          days.length === 1
+            ? `Выходной ${days[0]} удалён`
+            : `Выходных удалено: ${days.length}`,
+        );
+      } catch (err) {
+        setError(extractError(err));
+      } finally {
+        setCalendarBusy(false);
+      }
       return;
     }
     // Спрашиваем название перед сохранением (для одного дня и диапазона).

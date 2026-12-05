@@ -9,6 +9,7 @@
 - POST /availability/schedule                 — задать рабочее расписание (дни недели);
 - POST /availability/exceptions               — задать исключение на дату;
 - GET  /availability/exceptions               — список выходных (исключений) владельца;
+- DELETE /availability/exceptions/{date}       — удалить выходной на дату (YYYY-MM-DD);
 - GET  /availability/slots/me                 — слоты владельца на 30 дней вперёд;
 - POST /availability/slots/off                — отметить час как занятый (status="off");
 - GET  /availability/search                   — поиск свободных целей (слоты = занятость);
@@ -25,7 +26,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import delete, or_, select
 from sqlalchemy.orm import Session
 
@@ -278,6 +279,30 @@ def list_exceptions(
         .order_by(ScheduleException.date.asc())
     )
     return list(db.scalars(stmt).all())
+
+
+@router.delete("/exceptions/{date_}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_exception(
+    date_: date,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> Response:
+    """Удаляет исключение (выходной) владельца на указанную дату.
+
+    Дата передаётся в пути в формате YYYY-MM-DD (невалидная дата — 422).
+    Удаляются все записи текущего owner_id на эту дату, поэтому повторный
+    вызов идемпотентен (204 даже если записи не было).
+    """
+    _require_calendar_owner(current_user)
+
+    db.execute(
+        delete(ScheduleException).where(
+            ScheduleException.owner_id == current_user.id,
+            ScheduleException.date == date_,
+        )
+    )
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # ---------------------------------------------------------------------------
