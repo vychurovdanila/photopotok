@@ -78,6 +78,32 @@ def get_current_user(
     return user
 
 
+def get_current_user_optional(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    db: Session = Depends(get_db),
+) -> User | None:
+    """Опциональная аутентификация: возвращает пользователя или None.
+
+    Используется в публичных эндпоинтах, которые должны менять поведение при
+    наличии токена (например, исключать самого пользователя из результатов
+    поиска), но оставаться доступными и без авторизации. Некорректный или
+    отсутствующий токен не приводит к 401 — просто возвращается None.
+    """
+    if credentials is None or not credentials.credentials:
+        return None
+
+    try:
+        payload = decode_access_token(credentials.credentials)
+        subject = payload.get("sub")
+        if subject is None:
+            return None
+        user_id = int(subject)
+    except (JWTError, ValueError, TypeError):
+        return None
+
+    return db.get(User, user_id)
+
+
 def require_admin(current_user: User = Depends(get_current_user)) -> User:
     """Зависимость: пропускает только пользователей с ролью admin, иначе 403."""
     if current_user.role != UserRole.admin:

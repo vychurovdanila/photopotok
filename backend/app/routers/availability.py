@@ -52,7 +52,7 @@ from app.schemas import (
     SlotsOffCreate,
     SlotsRangeQuery,
 )
-from app.security import get_current_user
+from app.security import get_current_user, get_current_user_optional
 from app.services import weather as weather_service
 
 router = APIRouter(
@@ -427,6 +427,7 @@ def search_free_slots(
         None, gt=0, description="Ручная длительность в часах (иначе из продукта)."
     ),
     db: Session = Depends(get_db),
+    current_user: User | None = Depends(get_current_user_optional),
 ) -> list[FreeSlotOut]:
     """Публичный поиск свободных целей под непрерывный интервал.
 
@@ -445,6 +446,10 @@ def search_free_slots(
     - слоты со статусом free занятостью НЕ считаются.
     У цели может вовсе не быть слотов — тогда она полностью свободна.
     Возвращает target_id + role + name (часть email до @).
+
+    Аутентификация опциональна: если запрос пришёл с валидным Bearer-токеном,
+    текущий пользователь исключается из результатов (фотограф не видит себя).
+    Без токена поведение прежнее — исключение не применяется.
     """
     requested_product: Product | None = None
     if product_id is not None:
@@ -470,25 +475,33 @@ def search_free_slots(
     # Набор целевых владельцев: только те, у кого есть продукт (если он задан),
     # иначе — все подходящие по роли/статусу пользователи.
     if requested_product is not None:
-        owner_ids = list(
-            db.scalars(
-                select(Product.owner_id)
-                .where(Product.id == product_id)
-                .distinct()
-            ).all()
+        product_owner_stmt = (
+            select(Product.owner_id)
+            .where(Product.id == product_id)
+            .distinct()
         )
+        # Фотограф не должен находить сам себя (если он авторизован).
+        if current_user is not None:
+            product_owner_stmt = product_owner_stmt.where(
+                Product.owner_id != current_user.id
+            )
+        owner_ids = list(db.scalars(product_owner_stmt).all())
     else:
-        owner_ids = list(
-            db.scalars(
-                select(User.id).where(
-                    User.role.in_(_CALENDAR_ROLES),
-                    User.status == UserStatus.approved,
-                )
-            ).all()
+        users_stmt = select(User.id).where(
+            User.role.in_(_CALENDAR_ROLES),
+            User.status == UserStatus.approved,
         )
+        # Фотограф не должен находить сам себя (если он авторизован).
+        if current_user is not None:
+            users_stmt = users_stmt.where(User.id != current_user.id)
+        owner_ids = list(db.scalars(users_stmt).all())
 
     result: list[FreeSlotOut] = []
     for owner_id in owner_ids:
+        # Защитный барьер: сам текущий пользователь никогда не попадает в выдачу.
+        if current_user is not None and owner_id == current_user.id:
+            continue
+
         target = db.get(User, owner_id)
         if (
             target is None
