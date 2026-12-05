@@ -66,8 +66,9 @@ function buildGrid(value: Date): Date[] {
  * - навигация по месяцам;
  * - наведение подсвечивает ячейку светло-серым;
  * - сегодняшний день — жирным;
- * - протяжка мышью/пальцем выделяет диапазон дней (подсветка bg-blue-100 + ring)
- *   и по отпускании вызывает onSelectRange;
+ * - протяжка мышью выделяет диапазон дней, на мобильных — удержание (long press)
+ *   плюс свайп пальцем; подсветка bg-blue-100 + ring, при выделении занятых
+ *   (выходных) дней — бледно-красная bg-red-100 + ring-red-300;
  * - занятые дни заштрихованы и имеют метку (в т.ч. название из БД).
  */
 export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelectRange }: Props) {
@@ -77,12 +78,30 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
   const [dragEndIdx, setDragEndIdx] = useState<number | null>(null);
   /** Индекс ячейки под курсором (для hover-подсветки). */
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  /** Флаг «идёт протяжка» — чтобы отличить клик от перетаскивания. */
+  /** Флаг «идёт протяжка мышью» — чтобы отличить клик от перетаскивания. */
   const draggingRef = useRef(false);
+  /** Таймер long press (мобильные): до его срабатывания выделение не начинается. */
+  const longPressTimerRef = useRef<number | null>(null);
+  /** Индекс ячейки, на которой палец нажат (ожидание long press). */
+  const touchStartIdxRef = useRef<number | null>(null);
+  /** Флаг «long press сработал — идёт выделение пальцем». */
+  const touchSelectingRef = useRef(false);
+  /** Сетка дней — для обрезки выделения по её границам. */
+  const gridRef = useRef<HTMLDivElement | null>(null);
 
   const cells = useMemo(() => buildGrid(value), [value]);
   const todayIso = localIso(new Date());
   const month = dayjs(value).month();
+
+  /** Сбрасывает таймер long press. */
+  const clearLongPressTimer = useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearLongPressTimer, [clearLongPressTimer]);
 
   const busyMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -90,21 +109,30 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
     return map;
   }, [busyDays]);
 
-  /** Завершает выделение и вызывает onSelectRange для текущего диапазона. */
+  /** Завершает выделение и вызывает onSelectRange для диапазона.
+   *
+   * Выделение всегда идёт непрерывным диапазоном дат (по возрастанию индекса),
+   * поэтому перенос на следующую строку не захватывает «хвост» предыдущей —
+   * ячейки за пределами диапазона просто не входят в него.
+   */
   const finishSelection = useCallback(() => {
     draggingRef.current = false;
+    clearLongPressTimer();
+    touchSelectingRef.current = false;
+    touchStartIdxRef.current = null;
     setDragEndIdx((endIdx) => {
       setDragStartIdx((startIdx) => {
-        if (startIdx !== null && endIdx !== null) {
-          const lo = Math.min(startIdx, endIdx);
-          const hi = Math.max(startIdx, endIdx);
+        if (startIdx !== null && endIdx !== null && cells.length > 0) {
+          const lo = Math.max(0, Math.min(startIdx, endIdx));
+          const hi = Math.min(cells.length - 1, Math.max(startIdx, endIdx));
           onSelectRange(cells[lo], cells[hi]);
         }
         return null;
       });
       return null;
     });
-  }, [cells, onSelectRange]);
+    setHoverIdx(null);
+  }, [cells, clearLongPressTimer, onSelectRange]);
 
   // Завершаем протяжку мышью на отпускании кнопки в любом месте окна.
   useEffect(() => {
@@ -125,29 +153,74 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
     return raw === undefined ? null : Number(raw);
   }
 
-  /** Touch-начало выделения на ячейке. */
-  function handleTouchStart(idx: number, e: ReactTouchEvent) {
-    // Не даём странице скроллиться, пока тянем выделение.
-    e.preventDefault();
-    draggingRef.current = true;
-    setDragStartIdx(idx);
-    setDragEndIdx(idx);
+  /** Обрезает координаты по границам сетки дней, чтобы выделение не «улетало».
+   * Возвращает индекс ячейки, ближайшей к точке внутри сетки.
+   */
+  function idxFromPointClamped(x: number, y: number): number | null {
+    const grid = gridRef.current;
+    if (!grid) return idxFromPoint(x, y);
+    const rect = grid.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return idxFromPoint(x, y);
+    const cx = Math.min(Math.max(x, rect.left + 1), rect.right - 1);
+    const cy = Math.min(Math.max(y, rect.top + 1), rect.bottom - 1);
+    return idxFromPoint(cx, cy);
   }
 
-  /** Touch-движение: обновляем конечную ячейку диапазона. */
+  /** Touch-начало: взводим таймер long press. Обычный тап/свайп — не выделение. */
+  function handleTouchStart(idx: number, e: ReactTouchEvent) {
+    clearLongPressTimer();
+    touchStartIdxRef.current = idx;
+    touchSelectingRef.current = false;
+    const touch = e.touches[0];
+    const startX = touch?.clientX ?? 0;
+    const startY = touch?.clientY ?? 0;
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      touchSelectingRef.current = true;
+      draggingRef.current = true;
+      // Начинаем выделение с ячейки, на которой палец был нажат.
+      const fromIdx = touchStartIdxRef.current ?? idx;
+      setDragStartIdx(fromIdx);
+      setDragEndIdx(fromIdx);
+      // Короткая вибрация — сигнал, что режим выделения включился.
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(10);
+      }
+    }, 500);
+    // Палец сдвинулся далеко до срабатывания таймера — это свайп, отменяем.
+    const cancelIfMoved = (ev: TouchEvent) => {
+      const t = ev.touches[0];
+      if (!t) return;
+      const dx = t.clientX - startX;
+      const dy = t.clientY - startY;
+      if (Math.hypot(dx, dy) > 10 && !touchSelectingRef.current) {
+        clearLongPressTimer();
+        touchStartIdxRef.current = null;
+        draggingRef.current = false;
+      }
+    };
+    window.addEventListener("touchmove", cancelIfMoved, { passive: true, once: true });
+  }
+
+  /** Touch-движение: обновляем конец диапазона только в режиме выделения. */
   function handleTouchMove(e: ReactTouchEvent) {
-    if (!draggingRef.current) return;
+    if (!touchSelectingRef.current) return;
     e.preventDefault();
     const touch = e.touches[0];
     if (!touch) return;
-    const idx = idxFromPoint(touch.clientX, touch.clientY);
+    const idx = idxFromPointClamped(touch.clientX, touch.clientY);
     if (idx !== null) setDragEndIdx(idx);
   }
 
-  /** Touch-окончание: фиксируем диапазон и открываем модалку. */
-  function handleTouchEnd(e: ReactTouchEvent) {
-    if (!draggingRef.current) return;
-    e.preventDefault();
+  /** Touch-окончание: выделение завершается только после активного long press. */
+  function handleTouchEnd() {
+    clearLongPressTimer();
+    if (!touchSelectingRef.current) {
+      // Обычный тап/свайп — выделения не было.
+      touchStartIdxRef.current = null;
+      draggingRef.current = false;
+      return;
+    }
     finishSelection();
   }
 
@@ -163,13 +236,32 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
     setDragEndIdx(idx);
   }
 
+  /** Наведение: внутри сетки обновляет конец диапазона; выход за границы — не двигает его. */
+  function handleMouseMoveGrid(x: number, y: number) {
+    if (!draggingRef.current) return;
+    const idx = idxFromPointClamped(x, y);
+    if (idx !== null) setDragEndIdx(idx);
+  }
+
   function handleMouseEnter(idx: number) {
     setHoverIdx(idx);
     if (draggingRef.current) setDragEndIdx(idx);
   }
 
+  /** Все ячейки выделения уже заняты (выходные) — выделение означает удаление. */
+  const selectionIsBusyRemoval = useMemo(() => {
+    if (!selection) return false;
+    const lo = Math.max(0, selection.lo);
+    const hi = Math.min(cells.length - 1, selection.hi);
+    if (lo > hi) return false;
+    for (let i = lo; i <= hi; i += 1) {
+      if (!busyMap.has(localIso(cells[i]))) return false;
+    }
+    return true;
+  }, [selection, cells, busyMap]);
+
   return (
-    <div className="select-none">
+    <div className="select-none" style={{ userSelect: "none" }}>
       {/* Заголовок: месяц + стрелки навигации. */}
       <div className="flex items-center justify-between mb-4">
         <span className="text-3xl font-bold text-gray-900 capitalize">
@@ -207,10 +299,14 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
         ))}
       </div>
 
-      {/* Сетка 7×6. touch-action: none — чтобы протяжка пальцем не скроллила страницу. */}
+      {/* Сетка 7×6. touch-action: pan-y — свайп пальцем листает страницу,
+          а выделение включается удержанием (long press, см. handleTouchStart). */}
       <div
+        ref={gridRef}
         className="grid grid-cols-7 border-t border-l border-gray-200"
-        style={{ touchAction: "none" }}
+        style={{ touchAction: "pan-y", userSelect: "none" }}
+        onMouseMove={(e) => handleMouseMoveGrid(e.clientX, e.clientY)}
+        onMouseLeave={() => setHoverIdx(null)}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
@@ -238,8 +334,12 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
               className={[
                 "relative h-16 border-r border-b border-gray-200 px-1.5 py-1 text-left cursor-pointer transition-colors",
                 inMonth ? "" : "text-gray-300",
+                // Подсветка равномерная: нет градиента и бледных участков.
+                // Если весь диапазон — уже занятые дни, подсветка бледно-красная (удаление).
                 isSelected
-                  ? "bg-blue-100 ring-2 ring-inset ring-blue-500"
+                  ? selectionIsBusyRemoval
+                    ? "bg-red-100 ring-2 ring-inset ring-red-300"
+                    : "bg-blue-100 ring-2 ring-inset ring-blue-500"
                   : isHover
                     ? "bg-gray-50"
                     : "bg-white",
@@ -250,15 +350,23 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
               </div>
               {isBusy && (
                 <>
-                  {/* Заштриховка занятого дня (монохром). */}
+                  {/* Заштриховка занятого дня. Внутри выделения скрываем её,
+                      чтобы подсветка была одинаково яркой на всех ячейках. */}
+                  {!isSelected && (
+                    <div
+                      className="absolute inset-0 pointer-events-none opacity-70"
+                      style={{
+                        backgroundImage:
+                          "repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 5px, #ffffff 5px, #ffffff 10px)",
+                      }}
+                    />
+                  )}
                   <div
-                    className="absolute inset-0 pointer-events-none opacity-70"
-                    style={{
-                      backgroundImage:
-                        "repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 5px, #ffffff 5px, #ffffff 10px)",
-                    }}
-                  />
-                  <div className="relative mt-1 truncate text-[0.625rem] text-gray-700">
+                    className={[
+                      "relative mt-1 truncate text-[0.625rem]",
+                      isSelected ? "text-gray-900" : "text-gray-700",
+                    ].join(" ")}
+                  >
                     {busyLabel || "Занято"}
                   </div>
                 </>

@@ -117,18 +117,20 @@ export default function ProfileSettings({ userId }: Props) {
    *
    * Если все выделенные дни уже выходные — удаляем их на бэкенде
    * (DELETE /availability/exceptions/{date}) и перезагружаем список.
-   * Иначе выделение становится выходными: сначала спрашиваем название
-   * (модальное окно) — см. savePendingHoliday.
+   * Если часть дней занята — удаляем занятые и переносим остальные в модалку
+   * «Название». Иначе выделение целиком становится выходными.
    */
   async function onSelectRange(start: Date, end: Date) {
     resetMessages();
     const days = daysInRange(start, end);
     if (days.length === 0) return;
+    const busyInSelection = days.filter((d) => busyDates.has(d));
+    const freeDays = days.filter((d) => !busyDates.has(d));
     // Если все выделенные дни уже выходные — снимаем их на бэкенде.
-    if (days.every((d) => busyDates.has(d))) {
+    if (freeDays.length === 0) {
       setCalendarBusy(true);
       try {
-        await Promise.all(days.map((d) => deleteException(d)));
+        await Promise.all(busyInSelection.map((d) => deleteException(d)));
         // Перезагружаем список исключений: единый источник правды — бэкенд.
         await loadCalendar();
         setMessage(
@@ -143,9 +145,23 @@ export default function ProfileSettings({ userId }: Props) {
       }
       return;
     }
+    // Часть дней уже занята — сначала снимаем их, чтобы выделение было однородным.
+    if (busyInSelection.length > 0) {
+      setCalendarBusy(true);
+      try {
+        await Promise.all(busyInSelection.map((d) => deleteException(d)));
+        await loadCalendar();
+      } catch (err) {
+        setError(extractError(err));
+        setCalendarBusy(false);
+        return;
+      } finally {
+        setCalendarBusy(false);
+      }
+    }
     // Спрашиваем название перед сохранением (для одного дня и диапазона).
     setHolidayNote("");
-    setPendingHoliday({ days });
+    setPendingHoliday({ days: freeDays });
   }
 
   /** Сохраняет выходные из модального окна (диапазон дней + название).
@@ -163,13 +179,12 @@ export default function ProfileSettings({ userId }: Props) {
     resetMessages();
     try {
       // Бэкенд принимает по одному исключению на дату — создаём в цикле.
-      const created = await Promise.all(
-        days.map((d) => createException({ date: d, is_full_day: true, note })),
+      await Promise.all(
+        days.map((d) => createException({ date: d, is_full_day: true, note: note || undefined })),
       );
-      setExceptions((prev) => {
-        const rest = prev.filter((x) => !days.includes(x.date));
-        return [...rest, ...created];
-      });
+      // Перезагружаем список исключений: единый источник правды — бэкенд
+      // (название/note сохраняется и переживает перезагрузку страницы).
+      await loadCalendar();
       setPendingHoliday(null);
       setHolidayNote("");
       setMessage(
