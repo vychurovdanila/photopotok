@@ -45,6 +45,11 @@ interface Props {
    * клик по заголовку в режиме «День» → onViewChange('month').
    */
   onViewChange?: (mode: CalendarViewMode, date?: Date) => void;
+  /**
+   * Long press на часе в режиме «День» → закрывает этот час (слот status="off").
+   * Передаётся номер часа (например, 8 для 08:00).
+   */
+  onCloseHour?: (hour: number) => void;
 }
 
 /** Часовые шаги почасовой сетки в режиме «День». */
@@ -61,6 +66,9 @@ const SWIPE_THRESHOLD_PX = 50;
 
 /** Максимальный вертикальный сдвиг свайпа (px): защита от случайных жестов скролла. */
 const SWIPE_MAX_OFF_AXIS_PX = 40;
+
+/** Порог pinch (px, два пальца): изменение расстояния, при котором выходим в «Месяц». */
+const PINCH_THRESHOLD_PX = 40;
 
 /** Локальная дата (без сдвига UTC) в формате YYYY-MM-DD. */
 export function localIso(d: Date): string {
@@ -104,6 +112,7 @@ export default function CalendarGrid({
   onSelectRange,
   viewMode = "month",
   onViewChange,
+  onCloseHour,
 }: Props) {
   /** Индекс ячейки, на которой началась протяжка. */
   const [dragStartIdx, setDragStartIdx] = useState<number | null>(null);
@@ -127,6 +136,12 @@ export default function CalendarGrid({
   const swipeLastRef = useRef<{ x: number; y: number } | null>(null);
   /** Свайп уже обработан — не листаем повторно при touchend. */
   const swipeHandledRef = useRef(false);
+  /** Начальное расстояние между двумя пальцами (pinch) — выход в «Месяц». */
+  const pinchStartDistRef = useRef<number | null>(null);
+  /** Pinch уже обработан — выходим в «Месяц» один раз за жест. */
+  const pinchHandledRef = useRef(false);
+  /** Таймер long press на ячейке часа в режиме «День». */
+  const hourLongPressTimerRef = useRef<number | null>(null);
 
   const cells = useMemo(() => buildGrid(value), [value]);
   const todayIso = localIso(new Date());
@@ -140,7 +155,20 @@ export default function CalendarGrid({
     }
   }, []);
 
-  useEffect(() => clearLongPressTimer, [clearLongPressTimer]);
+  /** Сбрасывает таймер long press на ячейке часа (режим «День»). */
+  const clearHourLongPressTimer = useCallback(() => {
+    if (hourLongPressTimerRef.current !== null) {
+      window.clearTimeout(hourLongPressTimerRef.current);
+      hourLongPressTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearLongPressTimer();
+      clearHourLongPressTimer();
+    };
+  }, [clearLongPressTimer, clearHourLongPressTimer]);
 
   const busyMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -278,6 +306,16 @@ export default function CalendarGrid({
 
   /** Общий старт свайпа (на корневом контейнере в обоих режимах). */
   function handleSwipeStart(e: ReactTouchEvent) {
+    // Два пальца — это pinch, отдельный жест (выход в «Месяц»).
+    pinchStartDistRef.current = null;
+    pinchHandledRef.current = false;
+    if (e.touches.length >= 2) {
+      const [a, b] = [e.touches[0], e.touches[1]];
+      pinchStartDistRef.current = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+      swipeStartRef.current = null;
+      swipeLastRef.current = null;
+      return;
+    }
     const t = e.touches[0];
     if (!t) return;
     swipeStartRef.current = { x: t.clientX, y: t.clientY };
@@ -285,8 +323,21 @@ export default function CalendarGrid({
     swipeHandledRef.current = false;
   }
 
-  /** Обновляем конечную точку свайпа во время движения пальца. */
+  /** Обновляем конечную точку свайпа во время движения пальца.
+   * Два пальца — pinch: разводим/сводим → выходим в режим «Месяц».
+   */
   function handleSwipeMove(e: ReactTouchEvent) {
+    if (e.touches.length >= 2) {
+      const [a, b] = [e.touches[0], e.touches[1]];
+      const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+      const start = pinchStartDistRef.current;
+      if (!pinchHandledRef.current && start !== null && Math.abs(dist - start) > PINCH_THRESHOLD_PX) {
+        pinchHandledRef.current = true;
+        // Pinch — всегда выход из режима «День» в «Месяц».
+        if (viewMode === "day") onViewChange?.("month");
+      }
+      return;
+    }
     const t = e.touches[0];
     if (!t) return;
     swipeLastRef.current = { x: t.clientX, y: t.clientY };
@@ -296,6 +347,8 @@ export default function CalendarGrid({
    * листаем месяц (в режиме «Месяц») или день (в режиме «День»).
    */
   function handleSwipeEnd() {
+    pinchStartDistRef.current = null;
+    pinchHandledRef.current = false;
     const start = swipeStartRef.current;
     const last = swipeLastRef.current;
     swipeStartRef.current = null;
@@ -349,6 +402,32 @@ export default function CalendarGrid({
   }, [selection, cells, busyMap]);
 
   // --- Режим «День»: почасовая сетка с заголовком-датой -------------------
+  /** Long press на ячейке часа (режим «День») → закрывает час (слот status="off").
+   * Если палец сдвинулся > 10px до 300 мс — это свайп/скролл, отменяем.
+   */
+  function startHourLongPress(hour: number, e: ReactTouchEvent) {
+    if (!onCloseHour) return;
+    clearHourLongPressTimer();
+    const touch = e.touches[0];
+    const startX = touch?.clientX ?? 0;
+    const startY = touch?.clientY ?? 0;
+    hourLongPressTimerRef.current = window.setTimeout(() => {
+      hourLongPressTimerRef.current = null;
+      if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+        navigator.vibrate(10);
+      }
+      onCloseHour(hour);
+    }, LONG_PRESS_DELAY_MS);
+    const cancelIfMoved = (ev: TouchEvent) => {
+      const t = ev.touches[0];
+      if (!t) return;
+      if (Math.hypot(t.clientX - startX, t.clientY - startY) > 10) {
+        clearHourLongPressTimer();
+      }
+    };
+    window.addEventListener("touchmove", cancelIfMoved, { passive: true, once: true });
+  }
+
   if (viewMode === "day") {
     return (
       <div
@@ -369,7 +448,8 @@ export default function CalendarGrid({
           {dayjs(value).format("D MMMM YYYY")}
         </button>
 
-        {/* Почасовые слоты 08:00 … 22:00: время слева, пустое поле справа. */}
+        {/* Почасовые слоты 08:00 … 22:00: время слева, поле справа.
+            Long press (300 мс) на поле закрывает час (status="off"). */}
         <div className="rounded-lg border border-gray-200 bg-white overflow-hidden">
           {HOURS.map((hour) => {
             const label = `${String(hour).padStart(2, "0")}:00`;
@@ -381,7 +461,15 @@ export default function CalendarGrid({
                 <div className="w-20 shrink-0 border-r border-gray-200 px-3 py-3 text-xs font-medium text-gray-500">
                   {label}
                 </div>
-                <div className="flex-1 min-h-[3rem] bg-white" aria-label={`Слот ${label}`} />
+                <div
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Закрыть час ${label}`}
+                  onTouchStart={(e) => startHourLongPress(hour, e)}
+                  onTouchEnd={clearHourLongPressTimer}
+                  onTouchCancel={clearHourLongPressTimer}
+                  className="flex-1 min-h-[3rem] bg-white cursor-pointer transition-colors hover:bg-gray-50 active:bg-gray-100"
+                />
               </div>
             );
           })}
@@ -404,7 +492,8 @@ export default function CalendarGrid({
         <span className="text-3xl font-bold text-gray-900 capitalize">
           {dayjs(value).format("MMM")}
         </span>
-        <div className="flex items-center gap-3">
+        {/* Стрелки навигации: скрыты на мобильных (< 768px), где листают свайпом. */}
+        <div className="hidden md:flex items-center gap-3">
           <button
             type="button"
             aria-label="Предыдущий месяц"

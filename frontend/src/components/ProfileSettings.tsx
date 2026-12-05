@@ -3,6 +3,7 @@ import dayjs from "dayjs";
 import "dayjs/locale/ru";
 import CalendarGrid, { type CalendarViewMode, BusyDay, localIso } from "./CalendarGrid";
 import {
+  closeSlot,
   createException,
   createProduct,
   deleteException,
@@ -215,6 +216,25 @@ export default function ProfileSettings({ userId }: Props) {
     setViewMode(mode);
   }
 
+  /** Long press на часе в режиме «День» → закрывает час (слот status="off").
+   *
+   * Дата берётся из cursorDate (текущий открытый день), час — из ячейки.
+   * После успеха перезагружаем календарь, чтобы состояние шло из бэкенда.
+   */
+  async function onCloseHour(hour: number) {
+    resetMessages();
+    setCalendarBusy(true);
+    try {
+      await closeSlot({ date: localIso(cursorDate), hour });
+      await loadCalendar();
+      setMessage(`Час ${String(hour).padStart(2, "0")}:00 закрыт`);
+    } catch (err) {
+      setError(extractError(err));
+    } finally {
+      setCalendarBusy(false);
+    }
+  }
+
   /** Отменяет ввод названия выходных. */
   function cancelPendingHoliday() {
     setPendingHoliday(null);
@@ -330,6 +350,7 @@ export default function ProfileSettings({ userId }: Props) {
           onSelectRange={onSelectRange}
           viewMode={viewMode}
           onViewChange={onViewChange}
+          onCloseHour={onCloseHour}
         />
 
         {calendarBusy && <p className="text-xs text-gray-500 mt-2">Сохранение…</p>}
