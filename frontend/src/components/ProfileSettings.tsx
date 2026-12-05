@@ -1,7 +1,7 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import dayjs from "dayjs";
 import "dayjs/locale/ru";
-import CalendarGrid, { BusyDay, localIso } from "./CalendarGrid";
+import CalendarGrid, { type CalendarViewMode, BusyDay, localIso } from "./CalendarGrid";
 import {
   createException,
   createProduct,
@@ -62,8 +62,10 @@ export default function ProfileSettings({ userId }: Props) {
   const [productsBusy, setProductsBusy] = useState(false);
 
   // --- Календарь (собственный CalendarGrid) --------------------------------
-  /** Дата, вокруг которой строится текущий месяц. */
+  /** Дата, вокруг которой строится текущий месяц / день. */
   const [cursorDate, setCursorDate] = useState(() => new Date());
+  /** Режим отображения календаря: «Месяц» или «День». */
+  const [viewMode, setViewMode] = useState<CalendarViewMode>("month");
   /** Выходные (исключения). Любой выходной = весь день. note хранится в БД. */
   const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [calendarBusy, setCalendarBusy] = useState(false);
@@ -199,6 +201,20 @@ export default function ProfileSettings({ userId }: Props) {
     }
   }
 
+  /** Переключение режима календаря.
+   *
+   * Режим «День»: клик по дню в месяце открывает почасовую сетку (дата
+   * запоминается в cursorDate). Режим «Месяц»: клик по заголовку-дате
+   * возвращает к месячной сетке.
+   */
+  function onViewChange(mode: CalendarViewMode, date?: Date) {
+    resetMessages();
+    if (mode === "day" && date) {
+      setCursorDate(date);
+    }
+    setViewMode(mode);
+  }
+
   /** Отменяет ввод названия выходных. */
   function cancelPendingHoliday() {
     setPendingHoliday(null);
@@ -312,6 +328,8 @@ export default function ProfileSettings({ userId }: Props) {
           onNavigate={setCursorDate}
           busyDays={busyDays}
           onSelectRange={onSelectRange}
+          viewMode={viewMode}
+          onViewChange={onViewChange}
         />
 
         {calendarBusy && <p className="text-xs text-gray-500 mt-2">Сохранение…</p>}

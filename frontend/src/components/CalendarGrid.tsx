@@ -19,6 +19,9 @@ export interface BusyDay {
   label?: string;
 }
 
+/** Режим отображения календаря: «Месяц» (сетка 7×6) или «День» (почасовой). */
+export type CalendarViewMode = "month" | "day";
+
 interface Props {
   /** Дата, вокруг которой строится месяц (любой день месяца). */
   value: Date;
@@ -31,7 +34,21 @@ interface Props {
    * При одиночном клике start === end.
    */
   onSelectRange: (start: Date, end: Date) => void;
+  /**
+   * Текущий режим отображения. По умолчанию «Месяц».
+   * Без свайпов и pinch — только базовое переключение через клики.
+   */
+  viewMode?: CalendarViewMode;
+  /**
+   * Колбэк смены режима. Для режима «День» передаётся выбранная дата.
+   * Клик по дню в режиме «Месяц» → onViewChange('day', date);
+   * клик по заголовку в режиме «День» → onViewChange('month').
+   */
+  onViewChange?: (mode: CalendarViewMode, date?: Date) => void;
 }
+
+/** Часовые шаги почасовой сетки в режиме «День». */
+const HOURS = Array.from({ length: 15 }, (_, i) => 8 + i); // 08:00 … 22:00
 
 /** Названия дней недели (понедельник — первый). */
 const WEEKDAYS = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
@@ -74,7 +91,14 @@ function buildGrid(value: Date): Date[] {
  *   (выходных) дней — бледно-красная bg-red-100 + ring-red-300;
  * - занятые дни заштрихованы и имеют метку (в т.ч. название из БД).
  */
-export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelectRange }: Props) {
+export default function CalendarGrid({
+  value,
+  onNavigate,
+  busyDays = [],
+  onSelectRange,
+  viewMode = "month",
+  onViewChange,
+}: Props) {
   /** Индекс ячейки, на которой началась протяжка. */
   const [dragStartIdx, setDragStartIdx] = useState<number | null>(null);
   /** Индекс ячейки под курсором во время протяжки. */
@@ -126,16 +150,23 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
     setDragEndIdx((endIdx) => {
       setDragStartIdx((startIdx) => {
         if (startIdx !== null && endIdx !== null && cells.length > 0) {
-          const lo = Math.max(0, Math.min(startIdx, endIdx));
-          const hi = Math.min(cells.length - 1, Math.max(startIdx, endIdx));
-          onSelectRange(cells[lo], cells[hi]);
+          // Клик без протяжки (одна и та же ячейка) — открываем режим «День»
+          // для выбранной даты (базовое переключение вида без свайпов).
+          if (startIdx === endIdx && onViewChange) {
+            const idx = Math.max(0, Math.min(cells.length - 1, startIdx));
+            onViewChange("day", cells[idx]);
+          } else {
+            const lo = Math.max(0, Math.min(startIdx, endIdx));
+            const hi = Math.min(cells.length - 1, Math.max(startIdx, endIdx));
+            onSelectRange(cells[lo], cells[hi]);
+          }
         }
         return null;
       });
       return null;
     });
     setHoverIdx(null);
-  }, [cells, clearLongPressTimer, onSelectRange]);
+  }, [cells, clearLongPressTimer, onSelectRange, onViewChange]);
 
   // Завершаем протяжку мышью на отпускании кнопки в любом месте окна.
   useEffect(() => {
@@ -262,6 +293,41 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
     }
     return true;
   }, [selection, cells, busyMap]);
+
+  // --- Режим «День»: почасовая сетка с заголовком-датой -------------------
+  if (viewMode === "day") {
+    return (
+      <div className="select-none" style={{ userSelect: "none" }}>
+        {/* Заголовок с датой: клик возвращает в режим «Месяц». */}
+        <button
+          type="button"
+          onClick={() => onViewChange?.("month")}
+          aria-label="Вернуться к месяцу"
+          className="w-full text-left text-3xl font-bold text-gray-900 capitalize mb-4 hover:text-gray-700 transition-colors"
+        >
+          {dayjs(value).format("D MMMM YYYY")}
+        </button>
+
+        {/* Почасовые слоты 08:00 … 22:00: время слева, пустое поле справа. */}
+        <div className="rounded-lg border border-gray-200 bg-white overflow-hidden">
+          {HOURS.map((hour) => {
+            const label = `${String(hour).padStart(2, "0")}:00`;
+            return (
+              <div
+                key={hour}
+                className="flex items-stretch border-b border-gray-200 last:border-b-0"
+              >
+                <div className="w-20 shrink-0 border-r border-gray-200 px-3 py-3 text-xs font-medium text-gray-500">
+                  {label}
+                </div>
+                <div className="flex-1 min-h-[3rem] bg-white" aria-label={`Слот ${label}`} />
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="select-none" style={{ userSelect: "none" }}>
