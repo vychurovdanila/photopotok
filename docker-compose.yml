@@ -10,6 +10,9 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+    # Portainer подставляет переменные из stack.env (Environment variables в стеке).
+    env_file:
+      - stack.env
     image: photopotok-backend:latest
     ports:
       # Наружу бэкенд не публикуем в проде; порт доступен только внутри
