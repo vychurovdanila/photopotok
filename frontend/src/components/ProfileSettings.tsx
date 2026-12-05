@@ -3,7 +3,7 @@ import dayjs from "dayjs";
 import "dayjs/locale/ru";
 import CalendarGrid, { type CalendarViewMode, BusyDay, localIso } from "./CalendarGrid";
 import {
-  closeSlot,
+  closeSlotsBulk,
   createException,
   createProduct,
   deleteException,
@@ -41,6 +41,14 @@ interface PendingHolidayRequest {
   days: string[];
 }
 
+/** Запрос на закрытие часов (слоты status="off"), ожидающий ввода названия. */
+interface PendingHoursRequest {
+  /** Дата в формате YYYY-MM-DD, к которой относятся часы. */
+  date: string;
+  /** Список часов (номера, например 8 для 08:00), покрывающих выделение. */
+  hours: number[];
+}
+
 interface Props {
   userId: number;
 }
@@ -74,6 +82,10 @@ export default function ProfileSettings({ userId }: Props) {
   const [pendingHoliday, setPendingHoliday] = useState<PendingHolidayRequest | null>(null);
   /** Черновик названия выходных. */
   const [holidayNote, setHolidayNote] = useState("");
+  /** Запрос на закрытие часов диапазоном (модальное окно «Название»). */
+  const [pendingHours, setPendingHours] = useState<PendingHoursRequest | null>(null);
+  /** Черновик названия занятого времени. */
+  const [hoursNote, setHoursNote] = useState("");
 
   const loadProducts = useCallback(async () => {
     try {
@@ -216,23 +228,56 @@ export default function ProfileSettings({ userId }: Props) {
     setViewMode(mode);
   }
 
-  /** Long press на часе в режиме «День» → закрывает час (слот status="off").
+  /** Выделение часов в режиме «День» (протяжка) → открывает модалку «Название».
    *
-   * Дата берётся из cursorDate (текущий открытый день), час — из ячейки.
-   * После успеха перезагружаем календарь, чтобы состояние шло из бэкенда.
+   * startHour/endHour — номера часов (порядок не важен). Диапазон строится по
+   * непрерывному списку часов 08:00…22:00. Сами слоты создаются при сохранении
+   * (closeSlotsBulk), чтобы состояние шло из бэкенда.
    */
-  async function onCloseHour(hour: number) {
+  function onSelectHours(startHour: number, endHour: number) {
     resetMessages();
+    const lo = Math.min(startHour, endHour);
+    const hi = Math.max(startHour, endHour);
+    const hours: number[] = [];
+    for (let h = lo; h <= hi; h += 1) hours.push(h);
+    if (hours.length === 0) return;
+    setHoursNote("");
+    setPendingHours({ date: localIso(cursorDate), hours });
+  }
+
+  /** Сохраняет закрытые часы из модального окна (диапазон часов + название). */
+  async function savePendingHours(e?: FormEvent) {
+    e?.preventDefault();
+    if (!pendingHours) return;
+    const { date, hours } = pendingHours;
+    const note = hoursNote.trim();
     setCalendarBusy(true);
+    resetMessages();
     try {
-      await closeSlot({ date: localIso(cursorDate), hour });
+      // Bulk-эндпоинт закрывает все часы одной даты одним запросом (status="off").
+      await closeSlotsBulk({ date, hours, note: note || undefined });
+      // Перезагружаем календарь: единый источник правды — бэкенд.
       await loadCalendar();
-      setMessage(`Час ${String(hour).padStart(2, "0")}:00 закрыт`);
+      setPendingHours(null);
+      setHoursNote("");
+      const first = String(hours[0]).padStart(2, "0");
+      const last = String(hours[hours.length - 1]).padStart(2, "0");
+      setMessage(
+        hours.length === 1
+          ? `Час ${first}:00 закрыт${note ? `: ${note}` : ""}`
+          : `Часы ${first}:00–${last}:00 закрыты (${hours.length})${note ? ` — ${note}` : ""}`,
+      );
     } catch (err) {
       setError(extractError(err));
     } finally {
       setCalendarBusy(false);
     }
+  }
+
+  /** Отменяет ввод названия занятого времени. */
+  function cancelPendingHours() {
+    setPendingHours(null);
+    setHoursNote("");
   }
 
   /** Отменяет ввод названия выходных. */
@@ -350,7 +395,7 @@ export default function ProfileSettings({ userId }: Props) {
           onSelectRange={onSelectRange}
           viewMode={viewMode}
           onViewChange={onViewChange}
-          onCloseHour={onCloseHour}
+          onSelectHours={onSelectHours}
         />
 
         {calendarBusy && <p className="text-xs text-gray-500 mt-2">Сохранение…</p>}
@@ -413,6 +458,52 @@ export default function ProfileSettings({ userId }: Props) {
           </form>
         </div>
       )}
+      {/* Модальное окно: название занятого времени (протяжка по часам в режиме «День») */}
+      {pendingHours && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <form
+            onSubmit={savePendingHours}
+            className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl space-y-4"
+          >
+            <h3 className="text-lg font-semibold text-gray-900">Название занятого времени</h3>
+            <p className="text-sm text-gray-600">
+              {pendingHours.hours.length === 1
+                ? `Дата: ${pendingHours.date}, час ${String(pendingHours.hours[0]).padStart(2, "0")}:00`
+                : `Дата: ${pendingHours.date}, часы ${String(pendingHours.hours[0]).padStart(2, "0")}:00–${String(pendingHours.hours[pendingHours.hours.length - 1]).padStart(2, "0")}:00 (${pendingHours.hours.length})`}
+            </p>
+            <input
+              autoFocus
+              value={hoursNote}
+              onChange={(e) => setHoursNote(e.target.value)}
+              placeholder="Например, Обед"
+              maxLength={500}
+              className={`${inputClass} w-full`}
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={cancelPendingHours}
+                className="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+              >
+                Отмена
+              </button>
+              <button
+                type="submit"
+                disabled={calendarBusy}
+                className="rounded bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-black disabled:opacity-50"
+              >
+                {calendarBusy ? "Сохранение…" : "Сохранить"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+
     </div>
   );
 }

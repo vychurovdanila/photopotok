@@ -46,10 +46,11 @@ interface Props {
    */
   onViewChange?: (mode: CalendarViewMode, date?: Date) => void;
   /**
-   * Long press на часе в режиме «День» → закрывает этот час (слот status="off").
-   * Передаётся номер часа (например, 8 для 08:00).
+   * Выделение часов в режиме «День» (протяжка мышью/пальцем) завершено.
+   * startHour/endHour — номера часов (например, 8 и 10 для 08:00–10:00),
+   * порядок не важен. Одиночный час → startHour === endHour.
    */
-  onCloseHour?: (hour: number) => void;
+  onSelectHours?: (startHour: number, endHour: number) => void;
 }
 
 /** Часовые шаги почасовой сетки в режиме «День». */
@@ -112,7 +113,7 @@ export default function CalendarGrid({
   onSelectRange,
   viewMode = "month",
   onViewChange,
-  onCloseHour,
+  onSelectHours,
 }: Props) {
   /** Индекс ячейки, на которой началась протяжка. */
   const [dragStartIdx, setDragStartIdx] = useState<number | null>(null);
@@ -140,8 +141,20 @@ export default function CalendarGrid({
   const pinchStartDistRef = useRef<number | null>(null);
   /** Pinch уже обработан — выходим в «Месяц» один раз за жест. */
   const pinchHandledRef = useRef(false);
-  /** Таймер long press на ячейке часа в режиме «День». */
+  /** Индекс часа, на котором началось выделение в режиме «День» (0..HOURS.length-1). */
+  const [dayHourStartIndex, setDayHourStartIndex] = useState<number | null>(null);
+  /** Индекс часа под курсором/пальцем во время выделения в режиме «День». */
+  const [dayHourEndIndex, setDayHourEndIndex] = useState<number | null>(null);
+  /** Контейнер часовых слотов — для обрезки выделения по его границам. */
+  const hourGridRef = useRef<HTMLDivElement | null>(null);
+  /** Флаг «идёт протяжка мышью по часам» (режим «День»). */
+  const hourDraggingRef = useRef(false);
+  /** Таймер long press на часах (мобильные): после него включается выделение пальцем. */
   const hourLongPressTimerRef = useRef<number | null>(null);
+  /** Индекс часа, на котором палец нажат (ожидание long press) в режиме «День». */
+  const hourTouchStartRef = useRef<number | null>(null);
+  /** Флаг «long press сработал — идёт выделение часов пальцем». */
+  const hourSelectingRef = useRef(false);
 
   const cells = useMemo(() => buildGrid(value), [value]);
   const todayIso = localIso(new Date());
@@ -401,32 +414,153 @@ export default function CalendarGrid({
     return true;
   }, [selection, cells, busyMap]);
 
-  // --- Режим «День»: почасовая сетка с заголовком-датой -------------------
-  /** Long press на ячейке часа (режим «День») → закрывает час (слот status="off").
-   * Если палец сдвинулся > 10px до 300 мс — это свайп/скролл, отменяем.
-   */
-  function startHourLongPress(hour: number, e: ReactTouchEvent) {
-    if (!onCloseHour) return;
-    clearHourLongPressTimer();
+  // --- Режим «День»: выделение часов протяжкой (мышь/палец) ---------------
+  /** Индекс часа по координатам (внутри контейнера часов), с обрезкой по границам. */
+  function hourIdxFromPoint(x: number, y: number): number | null {
+    const grid = hourGridRef.current;
+    if (grid) {
+      const rect = grid.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const cx = Math.min(Math.max(x, rect.left + 1), rect.right - 1);
+        const cy = Math.min(Math.max(y, rect.top + 1), rect.bottom - 1);
+        const el = document.elementFromPoint(cx, cy) as HTMLElement | null;
+        const cell = el?.closest<HTMLElement>("[data-hour-idx]");
+        if (cell) {
+          const raw = cell.dataset.hourIdx;
+          if (raw !== undefined) return Number(raw);
+        }
+      }
+    }
+    const el = document.elementFromPoint(x, y) as HTMLElement | null;
+    const cell = el?.closest<HTMLElement>("[data-hour-idx]");
+    if (!cell) return null;
+    const raw = cell.dataset.hourIdx;
+    return raw === undefined ? null : Number(raw);
+  }
+
+  /** Завершает выделение часов и вызывает onSelectHours (номера часов). */
+  const finishHourSelection = useCallback(() => {
+    hourDraggingRef.current = false;
+    hourSelectingRef.current = false;
+    hourTouchStartRef.current = null;
+    // Помечаем жест как обработанный, чтобы touchend не листал день (свайп).
+    swipeHandledRef.current = true;
+    if (hourLongPressTimerRef.current !== null) {
+      window.clearTimeout(hourLongPressTimerRef.current);
+      hourLongPressTimerRef.current = null;
+    }
+    setDayHourEndIndex((endIdx) => {
+      setDayHourStartIndex((startIdx) => {
+        if (startIdx !== null && endIdx !== null && onSelectHours) {
+          const lo = Math.max(0, Math.min(startIdx, endIdx));
+          const hi = Math.min(HOURS.length - 1, Math.max(startIdx, endIdx));
+          onSelectHours(HOURS[lo], HOURS[hi]);
+        }
+        return null;
+      });
+      return null;
+    });
+  }, [onSelectHours]);
+
+  // Завершаем протяжку мышью по часам на отпускании кнопки в любом месте окна.
+  useEffect(() => {
+    function handleUp() {
+      if (!hourDraggingRef.current) return;
+      finishHourSelection();
+    }
+    window.addEventListener("mouseup", handleUp);
+    return () => window.removeEventListener("mouseup", handleUp);
+  }, [finishHourSelection]);
+
+  /** Mousedown на часе — начало выделения (мышь). */
+  function handleHourMouseDown(idx: number) {
+    hourDraggingRef.current = true;
+    setDayHourStartIndex(idx);
+    setDayHourEndIndex(idx);
+  }
+
+  /** Mousemove внутри контейнера часов — обновляем конец выделения. */
+  function handleHourMouseMoveGrid(x: number, y: number) {
+    if (!hourDraggingRef.current) return;
+    const idx = hourIdxFromPoint(x, y);
+    if (idx !== null) setDayHourEndIndex(idx);
+  }
+
+  /** Наведение на час при активной протяжке — обновляем конец. */
+  function handleHourMouseEnter(idx: number) {
+    if (hourDraggingRef.current) setDayHourEndIndex(idx);
+  }
+
+  /** Touch-начало на часе: взводим long press. Обычный тап/свайп — не выделение. */
+  function handleHourTouchStart(idx: number, e: ReactTouchEvent) {
+    if (hourLongPressTimerRef.current !== null) {
+      window.clearTimeout(hourLongPressTimerRef.current);
+      hourLongPressTimerRef.current = null;
+    }
+    hourTouchStartRef.current = idx;
+    hourSelectingRef.current = false;
     const touch = e.touches[0];
     const startX = touch?.clientX ?? 0;
     const startY = touch?.clientY ?? 0;
     hourLongPressTimerRef.current = window.setTimeout(() => {
       hourLongPressTimerRef.current = null;
+      hourSelectingRef.current = true;
+      hourDraggingRef.current = true;
+      const fromIdx = hourTouchStartRef.current ?? idx;
+      setDayHourStartIndex(fromIdx);
+      setDayHourEndIndex(fromIdx);
       if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
         navigator.vibrate(10);
       }
-      onCloseHour(hour);
     }, LONG_PRESS_DELAY_MS);
+    // Палец сдвинулся далеко до срабатывания таймера — это свайп/скролл, отменяем.
     const cancelIfMoved = (ev: TouchEvent) => {
       const t = ev.touches[0];
       if (!t) return;
-      if (Math.hypot(t.clientX - startX, t.clientY - startY) > 10) {
-        clearHourLongPressTimer();
+      if (Math.hypot(t.clientX - startX, t.clientY - startY) > 10 && !hourSelectingRef.current) {
+        if (hourLongPressTimerRef.current !== null) {
+          window.clearTimeout(hourLongPressTimerRef.current);
+          hourLongPressTimerRef.current = null;
+        }
+        hourTouchStartRef.current = null;
+        hourDraggingRef.current = false;
       }
     };
     window.addEventListener("touchmove", cancelIfMoved, { passive: true, once: true });
   }
+
+  /** Touch-движение: обновляем конец выделения часов только в режиме выделения. */
+  function handleHourTouchMove(e: ReactTouchEvent) {
+    if (!hourSelectingRef.current) return;
+    e.preventDefault();
+    const touch = e.touches[0];
+    if (!touch) return;
+    const idx = hourIdxFromPoint(touch.clientX, touch.clientY);
+    if (idx !== null) setDayHourEndIndex(idx);
+  }
+
+  /** Touch-окончание: выделение часов завершается только после активного long press. */
+  function handleHourTouchEnd() {
+    if (hourLongPressTimerRef.current !== null) {
+      window.clearTimeout(hourLongPressTimerRef.current);
+      hourLongPressTimerRef.current = null;
+    }
+    if (!hourSelectingRef.current) {
+      hourTouchStartRef.current = null;
+      hourDraggingRef.current = false;
+      return;
+    }
+    finishHourSelection();
+  }
+
+  /** Границы выделения часов (lo ≤ hi). */
+  const hourSelection = useMemo<{ lo: number; hi: number } | null>(() => {
+    if (dayHourStartIndex === null || dayHourEndIndex === null) return null;
+    return {
+      lo: Math.min(dayHourStartIndex, dayHourEndIndex),
+      hi: Math.max(dayHourStartIndex, dayHourEndIndex),
+    };
+  }, [dayHourStartIndex, dayHourEndIndex]);
 
   if (viewMode === "day") {
     return (
@@ -449,10 +583,20 @@ export default function CalendarGrid({
         </button>
 
         {/* Почасовые слоты 08:00 … 22:00: время слева, поле справа.
-            Long press (300 мс) на поле закрывает час (status="off"). */}
-        <div className="rounded-lg border border-gray-200 bg-white overflow-hidden">
-          {HOURS.map((hour) => {
+            Протяжка мышью/пальцем выделяет диапазон часов; по отпусканию
+            открывается окно с названием (создаются слоты status="off").
+            На мобильных выделение включается long press (300 мс). */}
+        <div
+          ref={hourGridRef}
+          className="rounded-lg border border-gray-200 bg-white overflow-hidden"
+          onMouseMove={(e) => handleHourMouseMoveGrid(e.clientX, e.clientY)}
+          onTouchMove={handleHourTouchMove}
+          onTouchEnd={handleHourTouchEnd}
+          onTouchCancel={handleHourTouchEnd}
+        >
+          {HOURS.map((hour, idx) => {
             const label = `${String(hour).padStart(2, "0")}:00`;
+            const isSelected = hourSelection !== null && idx >= hourSelection.lo && idx <= hourSelection.hi;
             return (
               <div
                 key={hour}
@@ -464,11 +608,17 @@ export default function CalendarGrid({
                 <div
                   role="button"
                   tabIndex={0}
-                  aria-label={`Закрыть час ${label}`}
-                  onTouchStart={(e) => startHourLongPress(hour, e)}
-                  onTouchEnd={clearHourLongPressTimer}
-                  onTouchCancel={clearHourLongPressTimer}
-                  className="flex-1 min-h-[3rem] bg-white cursor-pointer transition-colors hover:bg-gray-50 active:bg-gray-100"
+                  data-hour-idx={idx}
+                  aria-label={`Час ${label}`}
+                  onMouseDown={() => handleHourMouseDown(idx)}
+                  onMouseEnter={() => handleHourMouseEnter(idx)}
+                  onTouchStart={(e) => handleHourTouchStart(idx, e)}
+                  className={[
+                    "flex-1 min-h-[3rem] cursor-pointer transition-colors",
+                    isSelected
+                      ? "bg-blue-100 ring-2 ring-inset ring-blue-500"
+                      : "bg-white hover:bg-gray-50",
+                  ].join(" ")}
                 />
               </div>
             );
