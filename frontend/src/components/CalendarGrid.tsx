@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  type TouchEvent as ReactTouchEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import dayjs from "dayjs";
 import "dayjs/locale/ru";
 
@@ -59,8 +66,9 @@ function buildGrid(value: Date): Date[] {
  * - навигация по месяцам;
  * - наведение подсвечивает ячейку светло-серым;
  * - сегодняшний день — жирным;
- * - протяжка мышью выделяет диапазон дней и вызывает onSelectRange;
- * - занятые дни заштрихованы и имеют метку.
+ * - протяжка мышью/пальцем выделяет диапазон дней (подсветка bg-blue-100 + ring)
+ *   и по отпускании вызывает onSelectRange;
+ * - занятые дни заштрихованы и имеют метку (в т.ч. название из БД).
  */
 export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelectRange }: Props) {
   /** Индекс ячейки, на которой началась протяжка. */
@@ -82,26 +90,66 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
     return map;
   }, [busyDays]);
 
-  // Завершаем протяжку на отпускании кнопки мыши в любом месте окна.
+  /** Завершает выделение и вызывает onSelectRange для текущего диапазона. */
+  const finishSelection = useCallback(() => {
+    draggingRef.current = false;
+    setDragEndIdx((endIdx) => {
+      setDragStartIdx((startIdx) => {
+        if (startIdx !== null && endIdx !== null) {
+          const lo = Math.min(startIdx, endIdx);
+          const hi = Math.max(startIdx, endIdx);
+          onSelectRange(cells[lo], cells[hi]);
+        }
+        return null;
+      });
+      return null;
+    });
+  }, [cells, onSelectRange]);
+
+  // Завершаем протяжку мышью на отпускании кнопки в любом месте окна.
   useEffect(() => {
     function handleUp() {
       if (!draggingRef.current) return;
-      draggingRef.current = false;
-      setDragEndIdx((endIdx) => {
-        setDragStartIdx((startIdx) => {
-          if (startIdx !== null && endIdx !== null) {
-            const lo = Math.min(startIdx, endIdx);
-            const hi = Math.max(startIdx, endIdx);
-            onSelectRange(cells[lo], cells[hi]);
-          }
-          return null;
-        });
-        return null;
-      });
+      finishSelection();
     }
     window.addEventListener("mouseup", handleUp);
     return () => window.removeEventListener("mouseup", handleUp);
-  }, [cells, onSelectRange]);
+  }, [finishSelection]);
+
+  /** Определяет индекс ячейки по координатам (для touchmove). */
+  function idxFromPoint(x: number, y: number): number | null {
+    const el = document.elementFromPoint(x, y) as HTMLElement | null;
+    const cell = el?.closest<HTMLElement>("[data-cell-idx]");
+    if (!cell) return null;
+    const raw = cell.dataset.cellIdx;
+    return raw === undefined ? null : Number(raw);
+  }
+
+  /** Touch-начало выделения на ячейке. */
+  function handleTouchStart(idx: number, e: ReactTouchEvent) {
+    // Не даём странице скроллиться, пока тянем выделение.
+    e.preventDefault();
+    draggingRef.current = true;
+    setDragStartIdx(idx);
+    setDragEndIdx(idx);
+  }
+
+  /** Touch-движение: обновляем конечную ячейку диапазона. */
+  function handleTouchMove(e: ReactTouchEvent) {
+    if (!draggingRef.current) return;
+    e.preventDefault();
+    const touch = e.touches[0];
+    if (!touch) return;
+    const idx = idxFromPoint(touch.clientX, touch.clientY);
+    if (idx !== null) setDragEndIdx(idx);
+  }
+
+  /** Touch-окончание: фиксируем диапазон и открываем модалку. */
+  function handleTouchEnd(e: ReactTouchEvent) {
+    if (!draggingRef.current) return;
+    e.preventDefault();
+    finishSelection();
+  }
 
   /** Границы выделения при активной протяжке. */
   const selection = useMemo<{ lo: number; hi: number } | null>(() => {
@@ -159,8 +207,14 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
         ))}
       </div>
 
-      {/* Сетка 7×6. */}
-      <div className="grid grid-cols-7 border-t border-l border-gray-200">
+      {/* Сетка 7×6. touch-action: none — чтобы протяжка пальцем не скроллила страницу. */}
+      <div
+        className="grid grid-cols-7 border-t border-l border-gray-200"
+        style={{ touchAction: "none" }}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+      >
         {cells.map((cell, idx) => {
           const iso = localIso(cell);
           const inMonth = dayjs(cell).month() === month;
@@ -176,13 +230,19 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
               role="button"
               tabIndex={0}
               aria-label={iso}
+              data-cell-idx={idx}
               onMouseDown={() => handleMouseDown(idx)}
               onMouseEnter={() => handleMouseEnter(idx)}
               onMouseLeave={() => setHoverIdx((h) => (h === idx ? null : h))}
+              onTouchStart={(e) => handleTouchStart(idx, e)}
               className={[
                 "relative h-16 border-r border-b border-gray-200 px-1.5 py-1 text-left cursor-pointer transition-colors",
                 inMonth ? "" : "text-gray-300",
-                isSelected ? "bg-gray-100" : isHover ? "bg-gray-50" : "bg-white",
+                isSelected
+                  ? "bg-blue-100 ring-2 ring-inset ring-blue-500"
+                  : isHover
+                    ? "bg-gray-50"
+                    : "bg-white",
               ].join(" ")}
             >
               <div className={`text-sm ${isToday ? "font-bold text-gray-900" : ""}`}>

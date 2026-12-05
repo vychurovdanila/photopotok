@@ -219,8 +219,13 @@ def create_exception(
     """Создаёт исключение в расписании владельца на дату (например, выходной).
 
     owner_id берётся из токена. На одну дату — одно исключение (перезапись).
+    note — необязательное название выходных; пустая строка нормализуется в None,
+    а при перезаписи пустой note не затирает ранее сохранённое название.
     """
     _require_calendar_owner(current_user)
+
+    note = payload.note.strip() if payload.note else None
+    note = note or None
 
     existing = db.scalar(
         select(ScheduleException).where(
@@ -234,12 +239,20 @@ def create_exception(
                 owner_id=current_user.id,
                 date=payload.date,
                 is_full_day=payload.is_full_day,
+                note=note,
             )
         )
     else:
         existing.is_full_day = payload.is_full_day
+        if note:
+            existing.note = note
     db.commit()
-    return {"owner_id": current_user.id, "date": payload.date, "is_full_day": payload.is_full_day}
+    return {
+        "owner_id": current_user.id,
+        "date": payload.date,
+        "is_full_day": payload.is_full_day,
+        "note": note,
+    }
 
 
 @router.get("/exceptions", response_model=list[ScheduleExceptionOut])

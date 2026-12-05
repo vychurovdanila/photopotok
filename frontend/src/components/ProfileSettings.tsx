@@ -5,6 +5,7 @@ import CalendarGrid, { BusyDay, localIso } from "./CalendarGrid";
 import {
   createException,
   createProduct,
+  Exception,
   extractError,
   getExceptions,
   getProducts,
@@ -62,15 +63,13 @@ export default function ProfileSettings({ userId }: Props) {
   // --- Календарь (собственный CalendarGrid) --------------------------------
   /** Дата, вокруг которой строится текущий месяц. */
   const [cursorDate, setCursorDate] = useState(() => new Date());
-  /** Выходные (исключения). Любой выходной = весь день. */
-  const [exceptions, setExceptions] = useState<{ date: string; is_full_day: boolean }[]>([]);
+  /** Выходные (исключения). Любой выходной = весь день. note хранится в БД. */
+  const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [calendarBusy, setCalendarBusy] = useState(false);
   /** Запрос на создание выходных диапазоном (модальное окно «Название»). */
   const [pendingHoliday, setPendingHoliday] = useState<PendingHolidayRequest | null>(null);
   /** Черновик названия выходных. */
   const [holidayNote, setHolidayNote] = useState("");
-  /** Названия выходных по дате YYYY-MM-DD (для метки дня в календаре). */
-  const [holidayNotes, setHolidayNotes] = useState<Map<string, string>>(new Map());
 
   const loadProducts = useCallback(async () => {
     try {
@@ -104,13 +103,13 @@ export default function ProfileSettings({ userId }: Props) {
     [exceptions],
   );
 
-  /** Занятые дни для CalendarGrid: дата + метка (название выходных). */
+  /** Занятые дни для CalendarGrid: дата + метка (название выходных из БД). */
   const busyDays = useMemo<BusyDay[]>(
     () =>
       exceptions
         .filter((x) => x.is_full_day)
-        .map((x) => ({ date: x.date, label: holidayNotes.get(x.date)?.trim() || "" })),
-    [exceptions, holidayNotes],
+        .map((x) => ({ date: x.date, label: x.note?.trim() || "" })),
+    [exceptions],
   );
 
   /** Клик/протяжка по дням календаря.
@@ -138,8 +137,8 @@ export default function ProfileSettings({ userId }: Props) {
   /** Сохраняет выходные из модального окна (диапазон дней + название).
    *
    * Бэкенд не поддерживает bulk для исключений, поэтому createException
-   * вызывается для каждого дня. Название хранится локально (Map) и показывается
-   * как заголовок события в календаре.
+   * вызывается для каждого дня. Название (note) сохраняется в БД и по нему
+   * строится метка дня — состояние обновляется из ответов бэкенда.
    */
   async function savePendingHoliday(e?: FormEvent) {
     e?.preventDefault();
@@ -150,18 +149,13 @@ export default function ProfileSettings({ userId }: Props) {
     resetMessages();
     try {
       // Бэкенд принимает по одному исключению на дату — создаём в цикле.
-      await Promise.all(days.map((d) => createException({ date: d, is_full_day: true })));
+      const created = await Promise.all(
+        days.map((d) => createException({ date: d, is_full_day: true, note })),
+      );
       setExceptions((prev) => {
         const rest = prev.filter((x) => !days.includes(x.date));
-        return [...rest, ...days.map((d) => ({ date: d, is_full_day: true }))];
+        return [...rest, ...created];
       });
-      if (note) {
-        setHolidayNotes((prev) => {
-          const next = new Map(prev);
-          for (const d of days) next.set(d, note);
-          return next;
-        });
-      }
       setPendingHoliday(null);
       setHolidayNote("");
       setMessage(

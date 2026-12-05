@@ -228,6 +228,8 @@ class ScheduleException(Base):
     )
     date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
     is_full_day: Mapped[bool] = mapped_column(nullable=False, default=False)
+    # Название выходных (например, «Экспедиция»). Показывается в календаре.
+    note: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
     owner: Mapped[User] = relationship("User", backref="schedule_exceptions")
 

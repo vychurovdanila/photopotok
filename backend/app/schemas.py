@@ -227,12 +227,16 @@ class ScheduleCreate(BaseModel):
 
 
 class ExceptionCreate(BaseModel):
-    """Тело POST /availability/exceptions — исключение в расписании на дату."""
+    """Тело POST /availability/exceptions — исключение в расписании на дату.
+
+    note — необязательное название выходных (например, «Экспедиция»).
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     date: date
     is_full_day: bool = False
+    note: str | None = Field(default=None, max_length=500)
 
 
 class ScheduleExceptionOut(BaseModel):
@@ -242,6 +246,7 @@ class ScheduleExceptionOut(BaseModel):
 
     date: date
     is_full_day: bool
+    note: str | None = None
 
 
 class OffSlotItem(BaseModel):

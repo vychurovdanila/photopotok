@@ -293,11 +293,15 @@ export interface ScheduleCreate {
 export interface Exception {
   date: string;
   is_full_day: boolean;
+  /** Название выходных (например, «Экспедиция»). Может быть пустым. */
+  note?: string | null;
 }
 
 export interface ExceptionCreate {
   date: string;
   is_full_day: boolean;
+  /** Название выходных; сохраняется в БД бэкендом. */
+  note?: string | null;
 }
 
 /** Продукты (услуги) пользователя: GET /availability/products/{user_id} (публично). */
@@ -347,6 +351,7 @@ export async function createException(payload: ExceptionCreate): Promise<Excepti
   const body: ExceptionCreate = {
     date: toDateString(payload.date),
     is_full_day: payload.is_full_day,
+    note: payload.note?.trim() || null,
   };
   const { data } = await api.post<Exception>("/availability/exceptions", body);
   return data;
@@ -355,6 +360,7 @@ export async function createException(payload: ExceptionCreate): Promise<Excepti
 /** Список выходных (исключений) текущего владельца: GET /availability/exceptions.
  *
  * Бэкенд отдаёт исключения от сегодняшней даты и позже (по возрастанию даты).
+ * Каждое исключение содержит note — название выходных из БД.
  */
 export async function getExceptions(): Promise<Exception[]> {
   const { data } = await api.get<Exception[]>("/availability/exceptions");
