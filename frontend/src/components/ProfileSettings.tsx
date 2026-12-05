@@ -223,9 +223,14 @@ export default function ProfileSettings({ userId }: Props) {
       setError("Длительность должна быть больше 0 часов");
       return;
     }
+    // Длительность продукта — только целые часы (1, 2, 3…), дробные запрещены.
+    if (!Number.isInteger(hours)) {
+      setError("Длительность должна быть целым числом часов");
+      return;
+    }
     setProductsBusy(true);
     try {
-      await createProduct({ name: productName.trim(), duration_hours: hours });
+      await createProduct({ name: productName.trim(), duration_hours: Math.round(hours) });
       setProductName("");
       setDuration("1");
       // Перезагружаем список продуктов, чтобы созданный сразу появился в UI.
@@ -262,8 +267,8 @@ export default function ProfileSettings({ userId }: Props) {
           <input
             required
             type="number"
-            min={0.5}
-            step={0.5}
+            min={1}
+            step={1}
             value={duration}
             onChange={(e) => setDuration(e.target.value)}
             placeholder="Часы"

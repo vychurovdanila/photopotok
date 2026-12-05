@@ -189,12 +189,20 @@ class ProductCreate(BaseModel):
     """Тело POST /availability/products — создать услугу владельца.
 
     owner_id НЕ принимается: он берётся из токена (current_user.id).
+    duration_hours — только целое число часов (1, 2, 3…), дробные отклоняются.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=200)
     duration_hours: float = Field(gt=0)
+
+    @field_validator("duration_hours")
+    @classmethod
+    def _check_whole_hours(cls, value: float) -> float:
+        if value != int(value):
+            raise ValueError("Длительность должна быть целым числом часов")
+        return value
 
 
 class ProductOut(BaseModel):

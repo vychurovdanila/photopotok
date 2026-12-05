@@ -36,6 +36,9 @@ interface Props {
 /** Названия дней недели (понедельник — первый). */
 const WEEKDAYS = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
 
+/** Задержка long press на мобильных (мс): после неё включается выделение пальцем. */
+const LONG_PRESS_DELAY_MS = 300;
+
 /** Локальная дата (без сдвига UTC) в формате YYYY-MM-DD. */
 export function localIso(d: Date): string {
   const y = d.getFullYear();
@@ -186,7 +189,7 @@ export default function CalendarGrid({ value, onNavigate, busyDays = [], onSelec
       if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
         navigator.vibrate(10);
       }
-    }, 500);
+    }, LONG_PRESS_DELAY_MS);
     // Палец сдвинулся далеко до срабатывания таймера — это свайп, отменяем.
     const cancelIfMoved = (ev: TouchEvent) => {
       const t = ev.touches[0];
