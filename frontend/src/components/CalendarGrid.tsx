@@ -56,6 +56,12 @@ const WEEKDAYS = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
 /** Задержка long press на мобильных (мс): после неё включается выделение пальцем. */
 const LONG_PRESS_DELAY_MS = 300;
 
+/** Порог свайпа по X (px): дальше — переключение месяца/дня. */
+const SWIPE_THRESHOLD_PX = 50;
+
+/** Максимальный вертикальный сдвиг свайпа (px): защита от случайных жестов скролла. */
+const SWIPE_MAX_OFF_AXIS_PX = 40;
+
 /** Локальная дата (без сдвига UTC) в формате YYYY-MM-DD. */
 export function localIso(d: Date): string {
   const y = d.getFullYear();
@@ -115,6 +121,12 @@ export default function CalendarGrid({
   const touchSelectingRef = useRef(false);
   /** Сетка дней — для обрезки выделения по её границам. */
   const gridRef = useRef<HTMLDivElement | null>(null);
+  /** Координаты начала свайпа (touchstart) — для навигации по месяцам/дням. */
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  /** Координаты конца свайпа (touchmove/touchend) — для навигации по месяцам/дням. */
+  const swipeLastRef = useRef<{ x: number; y: number } | null>(null);
+  /** Свайп уже обработан — не листаем повторно при touchend. */
+  const swipeHandledRef = useRef(false);
 
   const cells = useMemo(() => buildGrid(value), [value]);
   const todayIso = localIso(new Date());
@@ -264,6 +276,48 @@ export default function CalendarGrid({
     return { lo: Math.min(dragStartIdx, dragEndIdx), hi: Math.max(dragStartIdx, dragEndIdx) };
   }, [dragStartIdx, dragEndIdx]);
 
+  /** Общий старт свайпа (на корневом контейнере в обоих режимах). */
+  function handleSwipeStart(e: ReactTouchEvent) {
+    const t = e.touches[0];
+    if (!t) return;
+    swipeStartRef.current = { x: t.clientX, y: t.clientY };
+    swipeLastRef.current = { x: t.clientX, y: t.clientY };
+    swipeHandledRef.current = false;
+  }
+
+  /** Обновляем конечную точку свайпа во время движения пальца. */
+  function handleSwipeMove(e: ReactTouchEvent) {
+    const t = e.touches[0];
+    if (!t) return;
+    swipeLastRef.current = { x: t.clientX, y: t.clientY };
+  }
+
+  /** Завершение жеста: если это горизонтальный свайп (без long press) —
+   * листаем месяц (в режиме «Месяц») или день (в режиме «День»).
+   */
+  function handleSwipeEnd() {
+    const start = swipeStartRef.current;
+    const last = swipeLastRef.current;
+    swipeStartRef.current = null;
+    swipeLastRef.current = null;
+    // Во время long press (выделение пальцем) жесты не листают.
+    if (touchSelectingRef.current) return;
+    if (!start || !last || swipeHandledRef.current) return;
+    const dx = last.x - start.x;
+    const dy = last.y - start.y;
+    // Жест должен быть преимущественно горизонтальным и достаточной длины.
+    if (Math.abs(dx) < SWIPE_THRESHOLD_PX) return;
+    if (Math.abs(dy) > SWIPE_MAX_OFF_AXIS_PX) return;
+    swipeHandledRef.current = true;
+    // Свайп влево (dx < 0) — вперёд (следующий), вправо — назад (предыдущий).
+    const step = dx < 0 ? 1 : -1;
+    if (viewMode === "day") {
+      onNavigate(dayjs(value).add(step, "day").toDate());
+    } else {
+      onNavigate(dayjs(value).add(step, "month").toDate());
+    }
+  }
+
   function handleMouseDown(idx: number) {
     draggingRef.current = true;
     setDragStartIdx(idx);
@@ -297,7 +351,14 @@ export default function CalendarGrid({
   // --- Режим «День»: почасовая сетка с заголовком-датой -------------------
   if (viewMode === "day") {
     return (
-      <div className="select-none" style={{ userSelect: "none" }}>
+      <div
+        className="select-none"
+        style={{ userSelect: "none" }}
+        onTouchStart={handleSwipeStart}
+        onTouchMove={handleSwipeMove}
+        onTouchEnd={handleSwipeEnd}
+        onTouchCancel={handleSwipeEnd}
+      >
         {/* Заголовок с датой: клик возвращает в режим «Месяц». */}
         <button
           type="button"
@@ -330,7 +391,14 @@ export default function CalendarGrid({
   }
 
   return (
-    <div className="select-none" style={{ userSelect: "none" }}>
+    <div
+      className="select-none"
+      style={{ userSelect: "none" }}
+      onTouchStart={handleSwipeStart}
+      onTouchMove={handleSwipeMove}
+      onTouchEnd={handleSwipeEnd}
+      onTouchCancel={handleSwipeEnd}
+    >
       {/* Заголовок: месяц + стрелки навигации. */}
       <div className="flex items-center justify-between mb-4">
         <span className="text-3xl font-bold text-gray-900 capitalize">
