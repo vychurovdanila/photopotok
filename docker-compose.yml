@@ -38,7 +38,9 @@ services:
       dockerfile: Dockerfile
     image: photopotok-frontend:latest
     ports:
-      - "80:80"
+      # Порт 80 занят системным Nginx (SSL-терминация). Фронтенд слушает 8080,
+      # наружу торчит только через системный Nginx-прокси.
+      - "8080:80"
     depends_on:
       - backend
     restart: unless-stopped
