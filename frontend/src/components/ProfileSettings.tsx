@@ -1,15 +1,11 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import dayjs from "dayjs";
 import "dayjs/locale/ru";
-import CalendarGrid, { type CalendarViewMode, BusyDay, localIso } from "./CalendarGrid";
+import CalendarGrid, { type CalendarViewMode, localIso } from "./CalendarGrid";
 import {
   closeSlotsBulk,
-  createException,
   createProduct,
-  deleteException,
-  Exception,
   extractError,
-  getExceptions,
   getMySlots,
   getProducts,
   OwnerSlot,
@@ -20,6 +16,9 @@ dayjs.locale("ru");
 
 const inputClass =
   "rounded border border-gray-200 bg-white px-3 py-2 focus:outline-none focus:ring-1 focus:ring-gray-900 focus:border-gray-900";
+
+/** Все часы рабочего дня (08:00…22:00). «Занять весь день» закрывает их все. */
+const ALL_HOURS = Array.from({ length: 15 }, (_, i) => 8 + i);
 
 /** Список локальных дат YYYY-MM-DD, покрывающий выделенный диапазон дней (включительно). */
 function daysInRange(start: Date, end: Date): string[] {
@@ -37,18 +36,19 @@ function daysInRange(start: Date, end: Date): string[] {
   return days;
 }
 
-/** Запрос на создание выходных (весь день), ожидающий ввода названия. */
-interface PendingHolidayRequest {
-  /** Упорядоченный список дат YYYY-MM-DD, покрывающих выделение. */
-  days: string[];
-}
-
 /** Запрос на закрытие часов (слоты status="off"), ожидающий ввода названия. */
 interface PendingHoursRequest {
   /** Дата в формате YYYY-MM-DD, к которой относятся часы. */
   date: string;
   /** Список часов (номера, например 8 для 08:00), покрывающих выделение. */
   hours: number[];
+}
+
+/** Запрос «занять весь день» (протяжка по дням в режиме «Месяц»), ожидающий
+ * ввода названия. Закрываются все часы 08:00…22:00 каждого выбранного дня. */
+interface PendingFullDayRequest {
+  /** Упорядоченный список дат YYYY-MM-DD, покрывающих выделение. */
+  days: string[];
 }
 
 interface Props {
@@ -59,8 +59,9 @@ interface Props {
  * Настройки специалиста/площадки/фотографа:
  * продукты (услуги) и календарь (собственный CalendarGrid).
  *
- * Режим «Месяц»: клик по дню создаёт выходной на весь день (исключение).
- * Режим «Неделя»: клик по часу закрывает его для бронирования (слот status="off").
+ * Режим «Месяц»: протяжка по дням закрывает все часы выбранных дней
+ *   (занять весь день — слоты status="off" на 08:00…22:00).
+ * Режим «День»: протяжка по часам закрывает выбранные часы (status="off").
  */
 export default function ProfileSettings({ userId }: Props) {
   const [error, setError] = useState<string | null>(null);
@@ -77,18 +78,16 @@ export default function ProfileSettings({ userId }: Props) {
   const [cursorDate, setCursorDate] = useState(() => new Date());
   /** Режим отображения календаря: «Месяц» или «День». */
   const [viewMode, setViewMode] = useState<CalendarViewMode>("month");
-  /** Выходные (исключения). Любой выходной = весь день. note хранится в БД. */
-  const [exceptions, setExceptions] = useState<Exception[]>([]);
   const [calendarBusy, setCalendarBusy] = useState(false);
-  /** Запрос на создание выходных диапазоном (модальное окно «Название»). */
-  const [pendingHoliday, setPendingHoliday] = useState<PendingHolidayRequest | null>(null);
-  /** Черновик названия выходных. */
-  const [holidayNote, setHolidayNote] = useState("");
+  /** Запрос «занять весь день» диапазоном (модальное окно «Название»). */
+  const [pendingFullDay, setPendingFullDay] = useState<PendingFullDayRequest | null>(null);
+  /** Черновик названия для «занять весь день». */
+  const [fullDayNote, setFullDayNote] = useState("");
   /** Запрос на закрытие часов диапазоном (модальное окно «Название»). */
   const [pendingHours, setPendingHours] = useState<PendingHoursRequest | null>(null);
   /** Черновик названия занятого времени. */
   const [hoursNote, setHoursNote] = useState("");
-  /** Занятые слоты владельца (status="off"/"booked") — для штриховки часов. */
+  /** Занятые слоты владельца (status="off"/"booked") — для занятости часов. */
   const [slots, setSlots] = useState<OwnerSlot[]>([]);
 
   const loadProducts = useCallback(async () => {
@@ -106,7 +105,7 @@ export default function ProfileSettings({ userId }: Props) {
     loadProducts();
   }, [loadProducts]);
 
-  /** Загружает выходные и занятые слоты для календаря.
+  /** Загружает занятые слоты для календаря.
    *
    * Запрашиваем строго текущий месяц (cursorDate), но с гарантированной
    * обрезкой диапазона до 90 дней — бэкенд отклоняет диапазоны > 90 дней.
@@ -121,9 +120,8 @@ export default function ProfileSettings({ userId }: Props) {
     const safeToDate = daysDiff > 90 ? fromDate.add(90, "days") : toDate;
     const fromStr = fromDate.format("YYYY-MM-DD");
     const toStr = safeToDate.format("YYYY-MM-DD");
-    return Promise.all([getExceptions(), getMySlots(fromStr, toStr)])
-      .then(([exceptionsList, slotsList]) => {
-        setExceptions(exceptionsList);
+    return getMySlots(fromStr, toStr)
+      .then((slotsList) => {
         setSlots(slotsList);
       })
       .catch((err) => setError(extractError(err)));
@@ -133,26 +131,11 @@ export default function ProfileSettings({ userId }: Props) {
     loadCalendar();
   }, [loadCalendar]);
 
-  /** Множество дат, помеченных как «выходной» (весь день). */
-  const busyDates = useMemo(
-    () => new Set(exceptions.filter((x) => x.is_full_day).map((x) => x.date)),
-    [exceptions],
-  );
-
-  /** Занятые дни для CalendarGrid: дата + метка (название выходных из БД). */
-  const busyDays = useMemo<BusyDay[]>(
-    () =>
-      exceptions
-        .filter((x) => x.is_full_day)
-        .map((x) => ({ date: x.date, label: x.note?.trim() || "" })),
-    [exceptions],
-  );
-
-  /** Занятые часы для режима «День»: дата (YYYY-MM-DD) → (час → название).
+  /** Занятые часы: дата (YYYY-MM-DD) → (час → название активности).
    * Учитываем только реальную занятость (status "off"/"booked") —
    * статус "free" занятостью не является. start_time приходит в UTC,
    * dayjs переводит его в локальную дату и час. note — название активности
-   * (может быть null), отображается в ячейке часа вместо «Занято».
+   * (может быть null). Используется и в режиме «Месяц» (полоски), и в «День».
    */
   const busyHours = useMemo<Map<string, Map<number, string | null>>>(() => {
     const map = new Map<string, Map<number, string | null>>();
@@ -169,84 +152,46 @@ export default function ProfileSettings({ userId }: Props) {
     return map;
   }, [slots]);
 
-  /** Клик/протяжка по дням календаря.
+  /** Протяжка по дням календаря (режим «Месяц») → «занять весь день».
    *
-   * Если все выделенные дни уже выходные — удаляем их на бэкенде
-   * (DELETE /availability/exceptions/{date}) и перезагружаем список.
-   * Если часть дней занята — удаляем занятые и переносим остальные в модалку
-   * «Название». Иначе выделение целиком становится выходными.
+   * Закрываем все часы 08:00…22:00 для каждого выбранного дня через bulk-эндпоинт
+   * (closeSlotsBulk) — отдельных «выходных» больше нет. Перед сохранением
+   * спрашиваем название активности в модальном окне.
    */
-  async function onSelectRange(start: Date, end: Date) {
+  function onSelectRange(start: Date, end: Date) {
     resetMessages();
     const days = daysInRange(start, end);
     if (days.length === 0) return;
-    const busyInSelection = days.filter((d) => busyDates.has(d));
-    const freeDays = days.filter((d) => !busyDates.has(d));
-    // Если все выделенные дни уже выходные — снимаем их на бэкенде.
-    if (freeDays.length === 0) {
-      setCalendarBusy(true);
-      try {
-        await Promise.all(busyInSelection.map((d) => deleteException(d)));
-        // Перезагружаем список исключений: единый источник правды — бэкенд.
-        await loadCalendar();
-        setMessage(
-          days.length === 1
-            ? `Выходной ${days[0]} удалён`
-            : `Выходных удалено: ${days.length}`,
-        );
-      } catch (err) {
-        setError(extractError(err));
-      } finally {
-        setCalendarBusy(false);
-      }
-      return;
-    }
-    // Часть дней уже занята — сначала снимаем их, чтобы выделение было однородным.
-    if (busyInSelection.length > 0) {
-      setCalendarBusy(true);
-      try {
-        await Promise.all(busyInSelection.map((d) => deleteException(d)));
-        await loadCalendar();
-      } catch (err) {
-        setError(extractError(err));
-        setCalendarBusy(false);
-        return;
-      } finally {
-        setCalendarBusy(false);
-      }
-    }
-    // Спрашиваем название перед сохранением (для одного дня и диапазона).
-    setHolidayNote("");
-    setPendingHoliday({ days: freeDays });
+    setFullDayNote("");
+    setPendingFullDay({ days });
   }
 
-  /** Сохраняет выходные из модального окна (диапазон дней + название).
+  /** Сохраняет «занят весь день» из модального окна (диапазон дней + название).
    *
-   * Бэкенд не поддерживает bulk для исключений, поэтому createException
-   * вызывается для каждого дня. Название (note) сохраняется в БД и по нему
-   * строится метка дня — состояние обновляется из ответов бэкенда.
+   * Для каждого дня закрываются все часы 08:00…22:00 (closeSlotsBulk, батч на
+   * день). Название (note) применяется ко всем часам. Состояние обновляется из
+   * ответов бэкенда (единый источник правды).
    */
-  async function savePendingHoliday(e?: FormEvent) {
+  async function savePendingFullDay(e?: FormEvent) {
     e?.preventDefault();
-    if (!pendingHoliday) return;
-    const { days } = pendingHoliday;
-    const note = holidayNote.trim();
+    if (!pendingFullDay) return;
+    const { days } = pendingFullDay;
+    const note = fullDayNote.trim();
     setCalendarBusy(true);
     resetMessages();
     try {
-      // Бэкенд принимает по одному исключению на дату — создаём в цикле.
+      // Bulk-эндпоинт принимает все часы одной даты — закрываем дни параллельно.
       await Promise.all(
-        days.map((d) => createException({ date: d, is_full_day: true, note: note || undefined })),
+        days.map((d) => closeSlotsBulk({ date: d, hours: ALL_HOURS, note: note || undefined })),
       );
-      // Перезагружаем список исключений: единый источник правды — бэкенд
-      // (название/note сохраняется и переживает перезагрузку страницы).
+      // Перезагружаем календарь: единый источник правды — бэкенд.
       await loadCalendar();
-      setPendingHoliday(null);
-      setHolidayNote("");
+      setPendingFullDay(null);
+      setFullDayNote("");
       setMessage(
         days.length === 1
-          ? `Выходной ${days[0]} добавлен${note ? `: ${note}` : ""}`
-          : `Выходных добавлено: ${days.length}${note ? ` — ${note}` : ""}`,
+          ? `День ${days[0]} занят целиком${note ? `: ${note}` : ""}`
+          : `Дней занято целиком: ${days.length}${note ? ` — ${note}` : ""}`,
       );
     } catch (err) {
       setError(extractError(err));
@@ -321,10 +266,10 @@ export default function ProfileSettings({ userId }: Props) {
     setHoursNote("");
   }
 
-  /** Отменяет ввод названия выходных. */
-  function cancelPendingHoliday() {
-    setPendingHoliday(null);
-    setHolidayNote("");
+  /** Отменяет ввод названия для «занять весь день». */
+  function cancelPendingFullDay() {
+    setPendingFullDay(null);
+    setFullDayNote("");
   }
 
   function resetMessages() {
@@ -422,17 +367,16 @@ export default function ProfileSettings({ userId }: Props) {
         )}
       </section>
 
-      {/* Календарь (собственный CalendarGrid): протяжка по дням создаёт выходные */}
+      {/* Календарь (собственный CalendarGrid): протяжка по дням/часам закрывает время */}
       <section className="rounded-xl border border-gray-200 bg-white shadow-sm p-6">
         <p className="text-sm text-gray-500 mb-4">
-          Протяните мышью по дням (или кликните) — откроется окно с названием, выбранные дни
-          станут выходными.
+          Протяните мышью по дням (или кликните) — откроется окно с названием, и выбранные дни
+          станут занятыми целиком. В режиме «День» протяжка по часам закрывает отдельные часы.
         </p>
 
         <CalendarGrid
           value={cursorDate}
           onNavigate={setCursorDate}
-          busyDays={busyDays}
           busyHours={busyHours}
           onSelectRange={onSelectRange}
           viewMode={viewMode}
@@ -444,49 +388,44 @@ export default function ProfileSettings({ userId }: Props) {
 
         <div className="flex flex-wrap items-center gap-4 mt-4 text-xs text-gray-600">
           <span className="flex items-center gap-1">
-            <span
-              className="inline-block h-3 w-3 border border-gray-200"
-              style={{
-                backgroundImage:
-                  "repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 2px, #ffffff 2px, #ffffff 4px)",
-              }}
-            />
-            выходной (весь день)
+            <span className="inline-block h-3 w-3 rounded-full bg-gray-300 border border-gray-200" />
+            занятый час
           </span>
           <span className="flex items-center gap-1">
             <span
-              className="inline-block h-3 w-3 border border-gray-200"
-              style={{
-                backgroundImage:
-                  "repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 2px, #ffffff 2px, #ffffff 4px)",
-              }}
-            />
-            занятый час (режим «День»)
+              className="inline-flex h-4 w-2 flex-col justify-between"
+              aria-hidden="true"
+            >
+              {[0, 1, 2].map((i) => (
+                <span key={i} className="block h-[2px] w-full rounded-full bg-gray-300" />
+              ))}
+            </span>
+            полоски занятости (режим «Месяц»)
           </span>
         </div>
       </section>
 
-      {/* Модальное окно: название выходных (протяжка по дням в режиме «Месяц») */}
-      {pendingHoliday && (
+      {/* Модальное окно: название на весь день (протяжка по дням в режиме «Месяц») */}
+      {pendingFullDay && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
           role="dialog"
           aria-modal="true"
         >
           <form
-            onSubmit={savePendingHoliday}
+            onSubmit={savePendingFullDay}
             className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl space-y-4"
           >
-            <h3 className="text-lg font-semibold text-gray-900">Название выходных</h3>
+            <h3 className="text-lg font-semibold text-gray-900">Название (весь день)</h3>
             <p className="text-sm text-gray-600">
-              {pendingHoliday.days.length === 1
-                ? `Дата: ${pendingHoliday.days[0]}`
-                : `Даты (${pendingHoliday.days.length}): ${pendingHoliday.days.join(", ")}`}
+              {pendingFullDay.days.length === 1
+                ? `Дата: ${pendingFullDay.days[0]}`
+                : `Даты (${pendingFullDay.days.length}): ${pendingFullDay.days.join(", ")}`}
             </p>
             <input
               autoFocus
-              value={holidayNote}
-              onChange={(e) => setHolidayNote(e.target.value)}
+              value={fullDayNote}
+              onChange={(e) => setFullDayNote(e.target.value)}
               placeholder="Например, Экспедиция"
               maxLength={500}
               className={`${inputClass} w-full`}
@@ -494,7 +433,7 @@ export default function ProfileSettings({ userId }: Props) {
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={cancelPendingHoliday}
+                onClick={cancelPendingFullDay}
                 className="rounded border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
               >
                 Отмена

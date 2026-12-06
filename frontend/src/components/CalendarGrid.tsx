@@ -11,14 +11,6 @@ import "dayjs/locale/ru";
 
 dayjs.locale("ru");
 
-/** Занятый день: конкретная дата (YYYY-MM-DD) + необязательное название. */
-export interface BusyDay {
-  /** Дата в формате YYYY-MM-DD. */
-  date: string;
-  /** Метка дня (например, «Экспедиция»). Может быть пустой. */
-  label?: string;
-}
-
 /** Режим отображения календаря: «Месяц» (сетка 7×6) или «День» (почасовой). */
 export type CalendarViewMode = "month" | "day";
 
@@ -27,11 +19,10 @@ interface Props {
   value: Date;
   /** Колбэк смены месяца при навигации. */
   onNavigate: (date: Date) => void;
-  /** Занятые (заштрихованные) дни. */
-  busyDays?: BusyDay[];
   /**
-   * Колбэк выделения диапазона. start/end — локальные даты (включительно).
-   * При одиночном клике start === end.
+   * Колбэк выделения диапазона дней (режим «Месяц»). start/end — локальные
+   * даты (включительно). При одиночном клике start === end. Используется как
+   * «занять весь день»: все часы закрываются (см. ProfileSettings).
    */
   onSelectRange: (start: Date, end: Date) => void;
   /**
@@ -52,16 +43,20 @@ interface Props {
    */
   onSelectHours?: (startHour: number, endHour: number) => void;
   /**
-   * Занятые часы для режима «День»: дата (YYYY-MM-DD) → (номер часа → название).
-   * Например, 8 для 08:00. Служит для отрисовки штриховки и метки на закрытых
-   * слотах (status="off"/"booked") владельца. Название (note) показывается в
-   * ячейке часа, если задано; иначе выводится «Занято».
+   * Занятые часы: дата (YYYY-MM-DD) → (номер часа → название активности).
+   * Номер часа — как в HOURS (8 для 08:00 и т.д.), название может быть null.
+   * В режиме «Месяц» по этим данным рисуются 14 серых полосок внутри дня,
+   * в режиме «День» — подсвечиваются занятые часы с названием/меткой «Занято».
+   * «Занят весь день» = все часы 08:00…22:00 присутствуют в наборе.
    */
   busyHours?: Map<string, Map<number, string | null>>;
 }
 
 /** Часовые шаги почасовой сетки в режиме «День». */
 const HOURS = Array.from({ length: 15 }, (_, i) => 8 + i); // 08:00 … 22:00
+
+/** Число полосок занятости в ячейке дня (режим «Месяц»): одна полоска на час. */
+const MONTH_BARS = HOURS.length;
 
 /** Названия дней недели (понедельник — первый). */
 const WEEKDAYS = ["ПН", "ВТ", "СР", "ЧТ", "ПТ", "СБ", "ВС"];
@@ -109,14 +104,14 @@ function buildGrid(value: Date): Date[] {
  * - наведение подсвечивает ячейку светло-серым;
  * - сегодняшний день — жирным;
  * - протяжка мышью выделяет диапазон дней, на мобильных — удержание (long press)
- *   плюс свайп пальцем; подсветка bg-blue-100 + ring, при выделении занятых
- *   (выходных) дней — бледно-красная bg-red-100 + ring-red-300;
- * - занятые дни заштрихованы и имеют метку (в т.ч. название из БД).
+ *   плюс свайп пальцем; подсветка bg-blue-100 + ring, при выделении уже занятых
+ *   дней — бледно-красная bg-red-100 + ring-red-300;
+ * - занятость дня показана 14 серыми полосками (по одной на час 08:00…22:00);
+ *   день занят целиком — все полоски серые.
  */
 export default function CalendarGrid({
   value,
   onNavigate,
-  busyDays = [],
   onSelectRange,
   viewMode = "month",
   onViewChange,
@@ -216,11 +211,18 @@ export default function CalendarGrid({
     };
   }, [viewMode]);
 
+  /** Множество дат (YYYY-MM-DD), где есть хотя бы один занятый час.
+   * Используется для подсветки «удаления» при выделении уже занятых дней.
+   */
   const busyMap = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const b of busyDays) map.set(b.date, b.label ?? "");
+    const map = new Map<string, boolean>();
+    if (busyHours) {
+      for (const [date, byHour] of busyHours) {
+        if (byHour.size > 0) map.set(date, true);
+      }
+    }
     return map;
-  }, [busyDays]);
+  }, [busyHours]);
 
   /** Завершает выделение и вызывает onSelectRange для диапазона.
    *
@@ -440,7 +442,7 @@ export default function CalendarGrid({
     if (draggingRef.current) setDragEndIdx(idx);
   }
 
-  /** Все ячейки выделения уже заняты (выходные) — выделение означает удаление. */
+  /** Все ячейки выделения уже заняты — выделение означает состояние «занято». */
   const selectionIsBusyRemoval = useMemo(() => {
     if (!selection) return false;
     const lo = Math.max(0, selection.lo);
@@ -675,17 +677,11 @@ export default function CalendarGrid({
                       : "bg-white hover:bg-gray-50",
                   ].join(" ")}
                 >
-                  {/* Занятый час: штриховка + метка «Занято» (как у выходных
-                      дней). При активном выделении штриховку скрываем, чтобы
+                  {/* Занятый час: равномерный серый фон + метка (название или
+                      «Занято»). При активном выделении фон скрываем, чтобы
                       подсветка диапазона была однородной. */}
                   {isBusyHour && !isSelected && (
-                    <div
-                      className="absolute inset-0 pointer-events-none opacity-70"
-                      style={{
-                        backgroundImage:
-                          "repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 5px, #ffffff 5px, #ffffff 10px)",
-                      }}
-                    />
+                    <div className="absolute inset-0 pointer-events-none bg-gray-100" />
                   )}
                   {isBusyHour && (
                     <span className="relative px-3 text-[0.6875rem] font-medium text-gray-700 truncate">
@@ -766,8 +762,9 @@ export default function CalendarGrid({
           const iso = localIso(cell);
           const inMonth = dayjs(cell).month() === month;
           const isToday = iso === todayIso;
-          const isBusy = busyMap.has(iso);
-          const busyLabel = busyMap.get(iso);
+          const dayHours = busyHours?.get(iso);
+          const busyCount = dayHours?.size ?? 0;
+          const isFullyBusy = busyCount >= MONTH_BARS;
           const isHover = hoverIdx === idx;
           const isSelected = selection !== null && idx >= selection.lo && idx <= selection.hi;
 
@@ -799,28 +796,30 @@ export default function CalendarGrid({
               <div className={`text-sm ${isToday ? "font-bold text-gray-900" : ""}`}>
                 {dayjs(cell).date()}
               </div>
-              {isBusy && (
-                <>
-                  {/* Заштриховка занятого дня. Внутри выделения скрываем её,
-                      чтобы подсветка была одинаково яркой на всех ячейках. */}
-                  {!isSelected && (
-                    <div
-                      className="absolute inset-0 pointer-events-none opacity-70"
-                      style={{
-                        backgroundImage:
-                          "repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 5px, #ffffff 5px, #ffffff 10px)",
-                      }}
-                    />
-                  )}
-                  <div
-                    className={[
-                      "relative mt-1 truncate text-[0.625rem]",
-                      isSelected ? "text-gray-900" : "text-gray-700",
-                    ].join(" ")}
-                  >
-                    {busyLabel || "Занято"}
-                  </div>
-                </>
+              {/* Полоски занятости по часам: одна полоска на час 08:00…22:00.
+                  Занятый час — серая полоска, свободный — прозрачная. Если
+                  заняты все часы, серая вся сетка (день занят целиком). */}
+              {busyCount > 0 && (
+                <div
+                  className="relative mt-1 flex flex-col gap-[2px]"
+                  aria-hidden={!isFullyBusy}
+                  title={
+                    isFullyBusy
+                      ? "Занят весь день"
+                      : `Занято часов: ${busyCount} из ${MONTH_BARS}`
+                  }
+                >
+                  {HOURS.map((h) => {
+                    const isBusyHour = dayHours?.has(h) ?? false;
+                    return (
+                      <span
+                        key={h}
+                        className="block h-[3px] w-full rounded-full"
+                        style={{ backgroundColor: isBusyHour ? "#d1d5db" : "transparent" }}
+                      />
+                    );
+                  })}
+                </div>
               )}
             </div>
           );
