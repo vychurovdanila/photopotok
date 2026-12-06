@@ -148,22 +148,23 @@ export default function ProfileSettings({ userId }: Props) {
     [exceptions],
   );
 
-  /** Занятые часы для режима «День»: дата (YYYY-MM-DD) → множество номеров
-   * часов. Учитываем только реальную занятость (status "off"/"booked") —
+  /** Занятые часы для режима «День»: дата (YYYY-MM-DD) → (час → название).
+   * Учитываем только реальную занятость (status "off"/"booked") —
    * статус "free" занятостью не является. start_time приходит в UTC,
-   * dayjs переводит его в локальную дату и час.
+   * dayjs переводит его в локальную дату и час. note — название активности
+   * (может быть null), отображается в ячейке часа вместо «Занято».
    */
-  const busyHours = useMemo<Map<string, Set<number>>>(() => {
-    const map = new Map<string, Set<number>>();
+  const busyHours = useMemo<Map<string, Map<number, string | null>>>(() => {
+    const map = new Map<string, Map<number, string | null>>();
     for (const slot of slots) {
       if (slot.status !== "off" && slot.status !== "booked") continue;
       const start = dayjs(slot.start_time);
       if (!start.isValid()) continue;
       const date = start.format("YYYY-MM-DD");
       const hour = start.hour();
-      const set = map.get(date) ?? new Set<number>();
-      set.add(hour);
-      map.set(date, set);
+      const byHour = map.get(date) ?? new Map<number, string | null>();
+      byHour.set(hour, slot.note?.trim() || null);
+      map.set(date, byHour);
     }
     return map;
   }, [slots]);

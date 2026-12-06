@@ -52,11 +52,12 @@ interface Props {
    */
   onSelectHours?: (startHour: number, endHour: number) => void;
   /**
-   * Занятые часы для режима «День»: дата (YYYY-MM-DD) → множество номеров
-   * часов (например, 8 для 08:00). Служит для отрисовки штриховки и метки
-   * «Занято» на закрытых слотах (status="off"/"booked") владельца.
+   * Занятые часы для режима «День»: дата (YYYY-MM-DD) → (номер часа → название).
+   * Например, 8 для 08:00. Служит для отрисовки штриховки и метки на закрытых
+   * слотах (status="off"/"booked") владельца. Название (note) показывается в
+   * ячейке часа, если задано; иначе выводится «Занято».
    */
-  busyHours?: Map<string, Set<number>>;
+  busyHours?: Map<string, Map<number, string | null>>;
 }
 
 /** Часовые шаги почасовой сетки в режиме «День». */
@@ -604,9 +605,11 @@ export default function CalendarGrid({
     };
   }, [dayHourStartIndex, dayHourEndIndex]);
 
-  /** Занятые часы текущего дня (для штриховки и метки «Занято» в режиме «День»). */
-  const todayBusyHours = useMemo<Set<number>>(
-    () => busyHours?.get(localIso(value)) ?? new Set<number>(),
+  /** Занятые часы текущего дня: номер часа → название (note) либо null.
+   * Служит для штриховки и метки в режиме «День» (note или «Занято»).
+   */
+  const todayBusyHours = useMemo<Map<number, string | null>>(
+    () => busyHours?.get(localIso(value)) ?? new Map<number, string | null>(),
     [busyHours, value],
   );
 
@@ -647,6 +650,8 @@ export default function CalendarGrid({
             const label = `${String(hour).padStart(2, "0")}:00`;
             const isSelected = hourSelection !== null && idx >= hourSelection.lo && idx <= hourSelection.hi;
             const isBusyHour = todayBusyHours.has(hour);
+            // Название активности (note) занятого часа; при отсутствии — «Занято».
+            const busyNote = todayBusyHours.get(hour) ?? null;
             return (
               <div
                 key={hour}
@@ -659,7 +664,7 @@ export default function CalendarGrid({
                   role="button"
                   tabIndex={0}
                   data-hour-idx={idx}
-                  aria-label={`Час ${label}${isBusyHour ? " (занято)" : ""}`}
+                  aria-label={`Час ${label}${isBusyHour ? ` (занято: ${busyNote || "нет названия"})` : ""}`}
                   onMouseDown={() => handleHourMouseDown(idx)}
                   onMouseEnter={() => handleHourMouseEnter(idx)}
                   onTouchStart={(e) => handleHourTouchStart(idx, e)}
@@ -683,8 +688,8 @@ export default function CalendarGrid({
                     />
                   )}
                   {isBusyHour && (
-                    <span className="relative px-3 text-[0.6875rem] font-medium text-gray-700">
-                      Занято
+                    <span className="relative px-3 text-[0.6875rem] font-medium text-gray-700 truncate">
+                      {busyNote || "Занято"}
                     </span>
                   )}
                 </div>
