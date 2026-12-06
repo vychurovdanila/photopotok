@@ -412,6 +412,41 @@ def _close_hour(
     return existing
 
 
+def _delete_hours(
+    db: Session,
+    owner: User,
+    day: date,
+    hours: list[int],
+) -> None:
+    """Удаляет занятость владельца на выделенные часы (status="off").
+
+    Протяжка по уже занятым часам снимает занятость: слоты этих часов
+    удаляются из БД. Забронированные слоты (status="booked" или booking_id
+    задан) НЕ удаляются — чужая бронь неприкосновенна. Commit делает вызывающий.
+    """
+    targets = {
+        _naive_utc(datetime.combine(day, time(hour, 0), tzinfo=timezone.utc))
+        for hour in hours
+    }
+    for slot in db.scalars(
+        select(AvailabilitySlot).where(
+            AvailabilitySlot.owner_id == owner.id,
+            AvailabilitySlot.start_time >= datetime.combine(
+                day, time(0, 0), tzinfo=timezone.utc
+            ),
+            AvailabilitySlot.start_time
+            < datetime.combine(day, time(0, 0), tzinfo=timezone.utc)
+            + timedelta(days=1),
+        )
+    ).all():
+        if _naive_utc(slot.start_time) not in targets:
+            continue
+        # Забронированный слот не удаляем (чужая бронь).
+        if slot.status == AvailabilityStatus.booked or slot.booking_id is not None:
+            continue
+        db.delete(slot)
+
+
 @router.post("/slots/off", response_model=SlotOut, status_code=status.HTTP_201_CREATED)
 def close_slot_for_booking(
     payload: OffSlotCreate,
@@ -442,8 +477,16 @@ def close_slots_bulk(
 
     Все часы получают status="off" и одинаковый note. Забронированный час — 409,
     изменений в этом случае не сохраняем (commit только после успешной проверки).
+    Если payload.delete == True, часы напротив удаляются: занятость снимается
+    (протяжка по уже занятым часам). Забронированные часы не удаляются.
     """
     _require_calendar_owner(current_user)
+
+    # Режим удаления: снимаем занятость по выделенным часам.
+    if payload.delete:
+        _delete_hours(db, current_user, payload.date, payload.hours)
+        db.commit()
+        return []
 
     slots: list[AvailabilitySlot] = []
     for hour in payload.hours:

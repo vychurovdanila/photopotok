@@ -389,6 +389,8 @@ export interface SlotsOffBulkCreate {
   hours: number[];
   /** Название применяется ко всем часам пачки. */
   note?: string | null;
+  /** Если True — часы не закрываются, а удаляются (снять занятость). */
+  delete?: boolean;
 }
 
 /** Слот календаря владельца (ответ POST /availability/slots/off). */
@@ -424,9 +426,18 @@ export async function closeSlotsBulk(payload: SlotsOffBulkCreate): Promise<OffSl
     date: toDateString(payload.date),
     hours: payload.hours,
     note: payload.note ?? null,
+    ...(payload.delete ? { delete: true } : {}),
   };
   const { data } = await api.post<OffSlotResult[]>("/availability/slots/off/bulk", body);
   return data;
+}
+
+/** Удаляет занятость (слоты) на пачку часов одной даты: POST /availability/slots/off/bulk.
+ *
+ * Протяжка по уже занятым часам в режиме «День» снимает занятость (delete=true).
+ */
+export async function deleteSlotsBulk(date: string, hours: number[]): Promise<void> {
+  await closeSlotsBulk({ date, hours, delete: true });
 }
 
 /** Человекочитаемое сообщение об ошибке из ответа axios. */

@@ -793,34 +793,37 @@ export default function CalendarGrid({
                     : "bg-white",
               ].join(" ")}
             >
-              <div className={`text-sm ${isToday ? "font-bold text-gray-900" : ""}`}>
+              <div className={`relative z-10 w-fit text-sm ${isToday ? "font-bold text-gray-900" : ""}`}>
                 {dayjs(cell).date()}
               </div>
-              {/* Полоски занятости по часам: одна полоска на час 08:00…22:00.
-                  Занятый час — серая полоска, свободный — прозрачная. Если
-                  заняты все часы, серая вся сетка (день занят целиком). */}
-              {busyCount > 0 && (
-                <div
-                  className="relative mt-1 flex flex-col gap-[2px]"
-                  aria-hidden={!isFullyBusy}
-                  title={
-                    isFullyBusy
+              {/* Полоски занятости по часам: контейнер заполняет всю ячейку дня
+                  по высоте (absolute inset-x-0 bottom-0 top-6 — от низа ячейки
+                  до строки с числом). 15 полосок, каждая ровно 1/15 высоты,
+                  прижаты вплотную (без gap). Занятый час — серый (#d1d5db),
+                  свободный — прозрачный. Если заняты все часы — серый весь
+                  столбец. Рендерим всегда, чтобы структура дня была стабильной. */}
+              <div
+                className="absolute inset-x-0 bottom-0 top-6 flex flex-col"
+                aria-hidden={!isFullyBusy}
+                title={
+                  busyCount > 0
+                    ? isFullyBusy
                       ? "Занят весь день"
                       : `Занято часов: ${busyCount} из ${MONTH_BARS}`
-                  }
-                >
-                  {HOURS.map((h) => {
-                    const isBusyHour = dayHours?.has(h) ?? false;
-                    return (
-                      <span
-                        key={h}
-                        className="block h-[3px] w-full rounded-full"
-                        style={{ backgroundColor: isBusyHour ? "#d1d5db" : "transparent" }}
-                      />
-                    );
-                  })}
-                </div>
-              )}
+                    : undefined
+                }
+              >
+                {HOURS.map((h) => {
+                  const isBusyHour = dayHours?.has(h) ?? false;
+                  return (
+                    <span
+                      key={h}
+                      className="block w-full flex-1"
+                      style={{ backgroundColor: isBusyHour ? "#d1d5db" : "transparent" }}
+                    />
+                  );
+                })}
+              </div>
             </div>
           );
         })}

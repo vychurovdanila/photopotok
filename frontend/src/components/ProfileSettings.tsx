@@ -5,6 +5,7 @@ import CalendarGrid, { type CalendarViewMode, localIso } from "./CalendarGrid";
 import {
   closeSlotsBulk,
   createProduct,
+  deleteSlotsBulk,
   extractError,
   getMySlots,
   getProducts,
@@ -162,8 +163,39 @@ export default function ProfileSettings({ userId }: Props) {
     resetMessages();
     const days = daysInRange(start, end);
     if (days.length === 0) return;
+    // Если все выделенные дни уже заняты целиком (есть слоты на всех часах
+    // 08:00…22:00) — протяжка по ним снимает занятость (удаление), без модалки.
+    const allBusy = days.every((d) => (busyHours.get(d)?.size ?? 0) >= ALL_HOURS.length);
+    if (allBusy) {
+      void deleteFullDays(days);
+      return;
+    }
     setFullDayNote("");
     setPendingFullDay({ days });
+  }
+
+  /** Снимает занятость «весь день» с перечисленных дней (протяжка по занятым дням).
+   *
+   * Для каждого дня удаляются слоты всех часов 08:00…22:00 (delete=true).
+   * Забронированные часы бэкенд не удаляет (чужая бронь неприкосновенна).
+   */
+  async function deleteFullDays(days: string[]) {
+    setCalendarBusy(true);
+    resetMessages();
+    try {
+      await Promise.all(days.map((d) => deleteSlotsBulk(d, ALL_HOURS)));
+      // Перезагружаем календарь: единый источник правды — бэкенд.
+      await loadCalendar();
+      setMessage(
+        days.length === 1
+          ? `День ${days[0]} освобождён`
+          : `Освобождено дней: ${days.length}`,
+      );
+    } catch (err) {
+      setError(extractError(err));
+    } finally {
+      setCalendarBusy(false);
+    }
   }
 
   /** Сохраняет «занят весь день» из модального окна (диапазон дней + название).
@@ -227,8 +259,41 @@ export default function ProfileSettings({ userId }: Props) {
     const hours: number[] = [];
     for (let h = lo; h <= hi; h += 1) hours.push(h);
     if (hours.length === 0) return;
+    const date = localIso(cursorDate);
+    // Если все выделенные часы уже заняты — протяжка снимает занятость (удаление).
+    const dayBusy = busyHours.get(date);
+    const allBusy = hours.every((h) => dayBusy?.has(h) ?? false);
+    if (allBusy) {
+      void deleteHours(date, hours);
+      return;
+    }
     setHoursNote("");
-    setPendingHours({ date: localIso(cursorDate), hours });
+    setPendingHours({ date, hours });
+  }
+
+  /** Снимает занятость с выделенных часов (протяжка по занятым часам в режиме «День»).
+   *
+   * Удаляет слоты этих часов (delete=true). Забронированные часы бэкенд не трогает.
+   */
+  async function deleteHours(date: string, hours: number[]) {
+    setCalendarBusy(true);
+    resetMessages();
+    try {
+      await deleteSlotsBulk(date, hours);
+      // Перезагружаем календарь: единый источник правды — бэкенд.
+      await loadCalendar();
+      const first = String(hours[0]).padStart(2, "0");
+      const last = String(hours[hours.length - 1]).padStart(2, "0");
+      setMessage(
+        hours.length === 1
+          ? `Час ${first}:00 освобождён`
+          : `Часы ${first}:00–${last}:00 освобождены (${hours.length})`,
+      );
+    } catch (err) {
+      setError(extractError(err));
+    } finally {
+      setCalendarBusy(false);
+    }
   }
 
   /** Сохраняет закрытые часы из модального окна (диапазон часов + название). */

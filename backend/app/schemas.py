@@ -284,6 +284,8 @@ class SlotsOffCreate(BaseModel):
     """Тело POST /availability/slots/off/bulk — закрыть несколько часов одной даты.
 
     hours — список часов (0..23) без повторов; note применяется ко всем часам.
+    delete — если True, вместо закрытия (status="off") часы удаляются: слоты
+    (кроме забронированных) убираются из БД (протяжка по уже занятым часам).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -291,6 +293,7 @@ class SlotsOffCreate(BaseModel):
     date: date
     hours: list[int] = Field(min_length=1, max_length=24)
     note: str | None = Field(default=None, max_length=500)
+    delete: bool = False
 
     @field_validator("hours")
     @classmethod
