@@ -615,6 +615,17 @@ export default function CalendarGrid({
     [busyHours, value],
   );
 
+  /** Все выделенные часы уже заняты — выделение означает удаление.
+   * В этом случае подсветка бледно-красная (как при удалении дней в «Месяце»).
+   */
+  const hourSelectionIsBusyRemoval = useMemo(() => {
+    if (!hourSelection) return false;
+    for (let i = hourSelection.lo; i <= hourSelection.hi; i += 1) {
+      if (!todayBusyHours.has(HOURS[i])) return false;
+    }
+    return true;
+  }, [hourSelection, todayBusyHours]);
+
   if (viewMode === "day") {
     return (
       <div
@@ -673,7 +684,9 @@ export default function CalendarGrid({
                   className={[
                     "relative flex flex-1 items-center min-h-[3rem] cursor-pointer transition-colors",
                     isSelected
-                      ? "bg-blue-100 ring-2 ring-inset ring-blue-500"
+                      ? hourSelectionIsBusyRemoval
+                        ? "bg-red-100 ring-2 ring-inset ring-red-300"
+                        : "bg-blue-100 ring-2 ring-inset ring-blue-500"
                       : "bg-white hover:bg-gray-50",
                   ].join(" ")}
                 >
@@ -797,13 +810,14 @@ export default function CalendarGrid({
                 {dayjs(cell).date()}
               </div>
               {/* Полоски занятости по часам: контейнер заполняет всю ячейку дня
-                  по высоте (absolute inset-x-0 bottom-0 top-6 — от низа ячейки
-                  до строки с числом). 15 полосок, каждая ровно 1/15 высоты,
-                  прижаты вплотную (без gap). Занятый час — серый (#d1d5db),
-                  свободный — прозрачный. Если заняты все часы — серый весь
-                  столбец. Рендерим всегда, чтобы структура дня была стабильной. */}
+                  целиком (absolute inset-0 — от самого верха до низа, без отступа
+                  под число). 15 полосок, каждая ровно 1/15 высоты, прижаты
+                  вплотную (без gap). Занятый час — серый (#d1d5db), свободный —
+                  прозрачный. Если заняты все часы — серый весь столбец (без белых
+                  промежутков). Число дня рендерится поверх (relative z-10).
+                  Рендерим всегда, чтобы структура дня была стабильной. */}
               <div
-                className="absolute inset-x-0 bottom-0 top-6 flex flex-col"
+                className="absolute inset-0 flex flex-col pointer-events-none"
                 aria-hidden={!isFullyBusy}
                 title={
                   busyCount > 0
