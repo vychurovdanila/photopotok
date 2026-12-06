@@ -108,15 +108,20 @@ export default function ProfileSettings({ userId }: Props) {
 
   /** Загружает выходные и занятые слоты для календаря.
    *
-   * Диапазон слотов берём вокруг текущего месяца/дня (cursorDate ± 1 месяц),
-   * чтобы покрыть видимый период и соседние дни. Единый источник правды — бэкенд.
+   * Запрашиваем строго текущий месяц (cursorDate), но с гарантированной
+   * обрезкой диапазона до 90 дней — бэкенд отклоняет диапазоны > 90 дней.
+   * Обрезка безопасна для любого месяца, включая февраль високосного года.
+   * Единый источник правды — бэкенд.
    */
   const loadCalendar = useCallback(() => {
-    const from = dayjs(cursorDate).subtract(1, "month").startOf("month").toDate();
-    const to = dayjs(cursorDate).add(1, "month").endOf("month").toDate();
-    const fromIso = localIso(from);
-    const toIso = localIso(to);
-    return Promise.all([getExceptions(), getMySlots(fromIso, toIso)])
+    const fromDate = dayjs(cursorDate).startOf("month");
+    const toDate = dayjs(cursorDate).endOf("month");
+    // Проверка: если разница > 90 дней, обрезаем toDate.
+    const daysDiff = toDate.diff(fromDate, "days");
+    const safeToDate = daysDiff > 90 ? fromDate.add(90, "days") : toDate;
+    const fromStr = fromDate.format("YYYY-MM-DD");
+    const toStr = safeToDate.format("YYYY-MM-DD");
+    return Promise.all([getExceptions(), getMySlots(fromStr, toStr)])
       .then(([exceptionsList, slotsList]) => {
         setExceptions(exceptionsList);
         setSlots(slotsList);
