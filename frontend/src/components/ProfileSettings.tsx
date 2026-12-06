@@ -10,7 +10,9 @@ import {
   Exception,
   extractError,
   getExceptions,
+  getMySlots,
   getProducts,
+  OwnerSlot,
   Product,
 } from "../lib/api";
 
@@ -86,6 +88,8 @@ export default function ProfileSettings({ userId }: Props) {
   const [pendingHours, setPendingHours] = useState<PendingHoursRequest | null>(null);
   /** Черновик названия занятого времени. */
   const [hoursNote, setHoursNote] = useState("");
+  /** Занятые слоты владельца (status="off"/"booked") — для штриховки часов. */
+  const [slots, setSlots] = useState<OwnerSlot[]>([]);
 
   const loadProducts = useCallback(async () => {
     try {
@@ -102,12 +106,23 @@ export default function ProfileSettings({ userId }: Props) {
     loadProducts();
   }, [loadProducts]);
 
-  /** Загружает выходные для календаря. */
+  /** Загружает выходные и занятые слоты для календаря.
+   *
+   * Диапазон слотов берём вокруг текущего месяца/дня (cursorDate ± 1 месяц),
+   * чтобы покрыть видимый период и соседние дни. Единый источник правды — бэкенд.
+   */
   const loadCalendar = useCallback(() => {
-    return getExceptions()
-      .then(setExceptions)
+    const from = dayjs(cursorDate).subtract(1, "month").startOf("month").toDate();
+    const to = dayjs(cursorDate).add(1, "month").endOf("month").toDate();
+    const fromIso = localIso(from);
+    const toIso = localIso(to);
+    return Promise.all([getExceptions(), getMySlots(fromIso, toIso)])
+      .then(([exceptionsList, slotsList]) => {
+        setExceptions(exceptionsList);
+        setSlots(slotsList);
+      })
       .catch((err) => setError(extractError(err)));
-  }, []);
+  }, [cursorDate]);
 
   useEffect(() => {
     loadCalendar();
@@ -127,6 +142,26 @@ export default function ProfileSettings({ userId }: Props) {
         .map((x) => ({ date: x.date, label: x.note?.trim() || "" })),
     [exceptions],
   );
+
+  /** Занятые часы для режима «День»: дата (YYYY-MM-DD) → множество номеров
+   * часов. Учитываем только реальную занятость (status "off"/"booked") —
+   * статус "free" занятостью не является. start_time приходит в UTC,
+   * dayjs переводит его в локальную дату и час.
+   */
+  const busyHours = useMemo<Map<string, Set<number>>>(() => {
+    const map = new Map<string, Set<number>>();
+    for (const slot of slots) {
+      if (slot.status !== "off" && slot.status !== "booked") continue;
+      const start = dayjs(slot.start_time);
+      if (!start.isValid()) continue;
+      const date = start.format("YYYY-MM-DD");
+      const hour = start.hour();
+      const set = map.get(date) ?? new Set<number>();
+      set.add(hour);
+      map.set(date, set);
+    }
+    return map;
+  }, [slots]);
 
   /** Клик/протяжка по дням календаря.
    *
@@ -392,6 +427,7 @@ export default function ProfileSettings({ userId }: Props) {
           value={cursorDate}
           onNavigate={setCursorDate}
           busyDays={busyDays}
+          busyHours={busyHours}
           onSelectRange={onSelectRange}
           viewMode={viewMode}
           onViewChange={onViewChange}
@@ -410,6 +446,16 @@ export default function ProfileSettings({ userId }: Props) {
               }}
             />
             выходной (весь день)
+          </span>
+          <span className="flex items-center gap-1">
+            <span
+              className="inline-block h-3 w-3 border border-gray-200"
+              style={{
+                backgroundImage:
+                  "repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 2px, #ffffff 2px, #ffffff 4px)",
+              }}
+            />
+            занятый час (режим «День»)
           </span>
         </div>
       </section>

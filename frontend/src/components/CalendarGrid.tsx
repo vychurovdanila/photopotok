@@ -51,6 +51,12 @@ interface Props {
    * порядок не важен. Одиночный час → startHour === endHour.
    */
   onSelectHours?: (startHour: number, endHour: number) => void;
+  /**
+   * Занятые часы для режима «День»: дата (YYYY-MM-DD) → множество номеров
+   * часов (например, 8 для 08:00). Служит для отрисовки штриховки и метки
+   * «Занято» на закрытых слотах (status="off"/"booked") владельца.
+   */
+  busyHours?: Map<string, Set<number>>;
 }
 
 /** Часовые шаги почасовой сетки в режиме «День». */
@@ -114,6 +120,7 @@ export default function CalendarGrid({
   viewMode = "month",
   onViewChange,
   onSelectHours,
+  busyHours,
 }: Props) {
   /** Индекс ячейки, на которой началась протяжка. */
   const [dragStartIdx, setDragStartIdx] = useState<number | null>(null);
@@ -155,6 +162,10 @@ export default function CalendarGrid({
   const hourTouchStartRef = useRef<number | null>(null);
   /** Флаг «long press сработал — идёт выделение часов пальцем». */
   const hourSelectingRef = useRef(false);
+  /** touch-action контейнера часов: "none" во время выделения (блокирует скролл). */
+  const [hourTouchAction, setHourTouchAction] = useState<"pan-y" | "none">("pan-y");
+  /** touch-action сетки дней: "none" во время выделения (блокирует скролл). */
+  const [dayTouchAction, setDayTouchAction] = useState<"pan-y" | "none">("pan-y");
 
   const cells = useMemo(() => buildGrid(value), [value]);
   const todayIso = localIso(new Date());
@@ -182,6 +193,27 @@ export default function CalendarGrid({
       clearHourLongPressTimer();
     };
   }, [clearLongPressTimer, clearHourLongPressTimer]);
+
+  // Нативный non-passive touchmove: React вешает touchmove как passive, из-за чего
+  // e.preventDefault() в onTouchMove не работает и страница скроллится во время
+  // выделения. Свой слушатель с { passive: false } реально блокирует скролл, пока
+  // идёт выделение часов (или дней). После жеста touch-action возвращается в pan-y.
+  useEffect(() => {
+    const hourEl = hourGridRef.current;
+    const gridEl = gridRef.current;
+    const blockHourScroll = (ev: TouchEvent) => {
+      if (hourSelectingRef.current) ev.preventDefault();
+    };
+    const blockDayScroll = (ev: TouchEvent) => {
+      if (touchSelectingRef.current) ev.preventDefault();
+    };
+    hourEl?.addEventListener("touchmove", blockHourScroll, { passive: false });
+    gridEl?.addEventListener("touchmove", blockDayScroll, { passive: false });
+    return () => {
+      hourEl?.removeEventListener("touchmove", blockHourScroll);
+      gridEl?.removeEventListener("touchmove", blockDayScroll);
+    };
+  }, [viewMode]);
 
   const busyMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -265,6 +297,8 @@ export default function CalendarGrid({
       longPressTimerRef.current = null;
       touchSelectingRef.current = true;
       draggingRef.current = true;
+      // Включаем блокировку скролла: во время выделения страница не двигается.
+      setDayTouchAction("none");
       // Начинаем выделение с ячейки, на которой палец был нажат.
       const fromIdx = touchStartIdxRef.current ?? idx;
       setDragStartIdx(fromIdx);
@@ -284,6 +318,7 @@ export default function CalendarGrid({
         clearLongPressTimer();
         touchStartIdxRef.current = null;
         draggingRef.current = false;
+        setDayTouchAction("pan-y");
       }
     };
     window.addEventListener("touchmove", cancelIfMoved, { passive: true, once: true });
@@ -301,6 +336,8 @@ export default function CalendarGrid({
 
   /** Touch-окончание: выделение завершается только после активного long press. */
   function handleTouchEnd() {
+    // После жеста возвращаем обычную прокрутку сетки дней.
+    setDayTouchAction("pan-y");
     clearLongPressTimer();
     if (!touchSelectingRef.current) {
       // Обычный тап/свайп — выделения не было.
@@ -506,6 +543,8 @@ export default function CalendarGrid({
       hourLongPressTimerRef.current = null;
       hourSelectingRef.current = true;
       hourDraggingRef.current = true;
+      // Включаем блокировку скролла: во время выделения страница не двигается.
+      setHourTouchAction("none");
       const fromIdx = hourTouchStartRef.current ?? idx;
       setDayHourStartIndex(fromIdx);
       setDayHourEndIndex(fromIdx);
@@ -524,6 +563,7 @@ export default function CalendarGrid({
         }
         hourTouchStartRef.current = null;
         hourDraggingRef.current = false;
+        setHourTouchAction("pan-y");
       }
     };
     window.addEventListener("touchmove", cancelIfMoved, { passive: true, once: true });
@@ -541,6 +581,8 @@ export default function CalendarGrid({
 
   /** Touch-окончание: выделение часов завершается только после активного long press. */
   function handleHourTouchEnd() {
+    // После жеста возвращаем обычную прокрутку области часов.
+    setHourTouchAction("pan-y");
     if (hourLongPressTimerRef.current !== null) {
       window.clearTimeout(hourLongPressTimerRef.current);
       hourLongPressTimerRef.current = null;
@@ -561,6 +603,12 @@ export default function CalendarGrid({
       hi: Math.max(dayHourStartIndex, dayHourEndIndex),
     };
   }, [dayHourStartIndex, dayHourEndIndex]);
+
+  /** Занятые часы текущего дня (для штриховки и метки «Занято» в режиме «День»). */
+  const todayBusyHours = useMemo<Set<number>>(
+    () => busyHours?.get(localIso(value)) ?? new Set<number>(),
+    [busyHours, value],
+  );
 
   if (viewMode === "day") {
     return (
@@ -589,6 +637,7 @@ export default function CalendarGrid({
         <div
           ref={hourGridRef}
           className="rounded-lg border border-gray-200 bg-white overflow-hidden"
+          style={{ touchAction: hourTouchAction }}
           onMouseMove={(e) => handleHourMouseMoveGrid(e.clientX, e.clientY)}
           onTouchMove={handleHourTouchMove}
           onTouchEnd={handleHourTouchEnd}
@@ -597,6 +646,7 @@ export default function CalendarGrid({
           {HOURS.map((hour, idx) => {
             const label = `${String(hour).padStart(2, "0")}:00`;
             const isSelected = hourSelection !== null && idx >= hourSelection.lo && idx <= hourSelection.hi;
+            const isBusyHour = todayBusyHours.has(hour);
             return (
               <div
                 key={hour}
@@ -609,17 +659,35 @@ export default function CalendarGrid({
                   role="button"
                   tabIndex={0}
                   data-hour-idx={idx}
-                  aria-label={`Час ${label}`}
+                  aria-label={`Час ${label}${isBusyHour ? " (занято)" : ""}`}
                   onMouseDown={() => handleHourMouseDown(idx)}
                   onMouseEnter={() => handleHourMouseEnter(idx)}
                   onTouchStart={(e) => handleHourTouchStart(idx, e)}
                   className={[
-                    "flex-1 min-h-[3rem] cursor-pointer transition-colors",
+                    "relative flex flex-1 items-center min-h-[3rem] cursor-pointer transition-colors",
                     isSelected
                       ? "bg-blue-100 ring-2 ring-inset ring-blue-500"
                       : "bg-white hover:bg-gray-50",
                   ].join(" ")}
-                />
+                >
+                  {/* Занятый час: штриховка + метка «Занято» (как у выходных
+                      дней). При активном выделении штриховку скрываем, чтобы
+                      подсветка диапазона была однородной. */}
+                  {isBusyHour && !isSelected && (
+                    <div
+                      className="absolute inset-0 pointer-events-none opacity-70"
+                      style={{
+                        backgroundImage:
+                          "repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 5px, #ffffff 5px, #ffffff 10px)",
+                      }}
+                    />
+                  )}
+                  {isBusyHour && (
+                    <span className="relative px-3 text-[0.6875rem] font-medium text-gray-700">
+                      Занято
+                    </span>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -676,11 +744,13 @@ export default function CalendarGrid({
       </div>
 
       {/* Сетка 7×6. touch-action: pan-y — свайп пальцем листает страницу,
-          а выделение включается удержанием (long press, см. handleTouchStart). */}
+          а выделение включается удержанием (long press, см. handleTouchStart).
+          Во время выделения touch-action переключается на none (dayTouchAction),
+          чтобы страница не скроллилась и не мешала выбору диапазона. */}
       <div
         ref={gridRef}
         className="grid grid-cols-7 border-t border-l border-gray-200"
-        style={{ touchAction: "pan-y", userSelect: "none" }}
+        style={{ touchAction: dayTouchAction, userSelect: "none" }}
         onMouseMove={(e) => handleMouseMoveGrid(e.clientX, e.clientY)}
         onMouseLeave={() => setHoverIdx(null)}
         onTouchMove={handleTouchMove}
